@@ -1,0 +1,15 @@
+[package]
+name = "adk-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The presentation model, the .pptx reader and writer, and the preset shape geometry behind Alterion Open Deck. No interface."
+
+[dependencies]
+# The same quick-xml Open Sheets builds with, so a machine with both carries
+# one copy. Events, not a DOM: the reader keeps what it does not understand as
+# a tree of its own (`xml.rs`) and writes it back.
+quick-xml = "0.42"
+# The .pptx container. Deflate only: the format uses nothing else, and every
+# extra codec is another decompressor reading files somebody was sent.
+zip = { version = "9", default-features = false, features = ["deflate"] }

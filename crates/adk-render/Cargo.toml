@@ -1,0 +1,12 @@
+[package]
+name = "adk-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slides worked out into what to paint: inheritance resolved, colours resolved, shapes as paths, text as styled runs. Also the PDF export. No windowing."
+
+[dependencies]
+adk-core = { path = "../adk-core" }
+# The same PDF writer Open Sheets, Open Docs and Open Project export with.
+pdf-writer = "0.15.0"
+flate2 = "1"
