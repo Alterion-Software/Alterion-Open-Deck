@@ -5,6 +5,7 @@
 pub mod chart;
 pub mod comments;
 pub mod diagram;
+pub mod edit;
 pub mod fields;
 pub mod geometry;
 pub mod history;

@@ -100,6 +100,11 @@ fn write_page(root: &Element, tree: &[Shape], background: Option<&Background>) -
 pub fn write_slide(slide: &Slide) -> Vec<u8> {
     let mut root = write_page(&slide.xml, &slide.tree, slide.background.as_ref());
     root.put_attr("show", slide.hidden.then(|| "0".to_string()));
+    // The transition is written only when it differs from what the tree
+    // says, so one nobody touched keeps its 2010 effect and fallback.
+    if super::transition::read(&root) != slide.transition {
+        super::transition::write(&mut root, slide.transition.as_ref());
+    }
     if let Some(c_sld) = root.child_mut("cSld") {
         c_sld.put_attr("name", slide.name.clone());
     }

@@ -18,4 +18,39 @@ pub struct Transition {
     pub on_click: bool,
     /// `advTm`, milliseconds.
     pub after_ms: Option<u32>,
+    /// The effect's direction (`dir`: `l`, `r`, `u`, `d`, `horz`, `in`),
+    /// where it has one.
+    pub dir: Option<String>,
+}
+
+/// The effects the Transitions gallery offers: element name, label. All in
+/// the 2006 namespace every reader knows, so nothing needs a fallback.
+pub const GALLERY: [(&str, &str); 14] = [
+    ("", "None"),
+    ("p:cut", "Cut"),
+    ("p:fade", "Fade"),
+    ("p:push", "Push"),
+    ("p:wipe", "Wipe"),
+    ("p:split", "Split"),
+    ("p:cover", "Cover"),
+    ("p:pull", "Uncover"),
+    ("p:randomBar", "Random Bars"),
+    ("p:zoom", "Zoom"),
+    ("p:dissolve", "Dissolve"),
+    ("p:circle", "Shape"),
+    ("p:checker", "Checkerboard"),
+    ("p:blinds", "Blinds"),
+];
+
+impl Transition {
+    /// The gallery's name for the effect.
+    pub fn label(&self) -> &'static str {
+        let local = self.kind.rsplit(':').next().unwrap_or_default();
+        GALLERY.iter().find(|(k, _)| k.rsplit(':').next() == Some(local)).map_or("Custom", |(_, l)| l)
+    }
+
+    /// How long the effect runs: its own duration, else the speed preset.
+    pub fn duration(&self) -> u32 {
+        self.duration_ms.unwrap_or(700)
+    }
 }
