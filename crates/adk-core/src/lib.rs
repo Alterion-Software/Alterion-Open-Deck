@@ -29,6 +29,7 @@ pub mod text;
 pub mod theme;
 pub mod timing;
 pub mod transition;
+pub mod typing;
 pub mod units;
 pub mod xml;
 

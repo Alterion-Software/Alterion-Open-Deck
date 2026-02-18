@@ -6,11 +6,12 @@ use std::io::{Cursor, Read, Write};
 use crate::xml::{self, Element};
 
 /// One part of the package, by name (no leading slash), and its bytes as
-/// they were read.
+/// they were read. Shared, so a copy of the deck kept for undo does not copy
+/// every picture in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Part {
     pub name: String,
-    pub data: Vec<u8>,
+    pub data: std::sync::Arc<Vec<u8>>,
 }
 
 /// Every part of a file, in the order the zip held them.
@@ -203,8 +204,8 @@ impl Package {
     /// Put a part in, replacing one of the same name in place.
     pub fn put(&mut self, name: &str, data: Vec<u8>) {
         match self.parts.iter_mut().find(|p| p.name == name) {
-            Some(part) => part.data = data,
-            None => self.parts.push(Part { name: name.to_string(), data }),
+            Some(part) => part.data = data.into(),
+            None => self.parts.push(Part { name: name.to_string(), data: data.into() }),
         }
     }
 
@@ -242,7 +243,7 @@ impl Package {
                 .to_string();
             let mut data = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut data).map_err(|e| PackageError(format!("{name} could not be read: {e}")))?;
-            parts.push(Part { name, data });
+            parts.push(Part { name, data: data.into() });
         }
         Ok(Package { parts })
     }

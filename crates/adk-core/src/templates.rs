@@ -198,7 +198,7 @@ fn theme_bytes(spec: &ThemeSpec) -> Vec<u8> {
 /// A blank presentation in `theme`: one title slide, the six layouts.
 pub fn blank(theme: &ThemeSpec) -> Presentation {
     let mut package = Package::default();
-    let mut put = |name: &str, data: Vec<u8>| package.parts.push(Part { name: name.to_string(), data });
+    let mut put = |name: &str, data: Vec<u8>| package.parts.push(Part { name: name.to_string(), data: data.into() });
 
     let mut overrides = vec![
         ("/ppt/presentation.xml", DeckKind::Presentation.content_type().to_string()),

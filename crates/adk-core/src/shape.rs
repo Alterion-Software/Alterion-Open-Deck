@@ -202,6 +202,16 @@ impl Shape {
         }
     }
 
+    pub fn nv_mut(&mut self) -> Option<&mut NonVisual> {
+        match self {
+            Shape::Sp(sp) | Shape::Connector(sp) => Some(&mut sp.nv),
+            Shape::Pic(pic) => Some(&mut pic.nv),
+            Shape::Group(group) => Some(&mut group.nv),
+            Shape::Frame(frame) => Some(&mut frame.nv),
+            Shape::Other(_) => None,
+        }
+    }
+
     pub fn id(&self) -> Option<u32> {
         self.nv().map(|nv| nv.id)
     }

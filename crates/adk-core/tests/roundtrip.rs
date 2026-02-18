@@ -124,10 +124,10 @@ fn fixture() -> Vec<u8> {
     parts.push(("customXml/item1.xml", "<odd   spacing='single quotes'  >\n  kept  as is\n</odd>".into()));
 
     let mut package = Package {
-        parts: parts.into_iter().map(|(name, data)| Part { name: name.into(), data: data.into_bytes() }).collect(),
+        parts: parts.into_iter().map(|(name, data)| Part { name: name.into(), data: data.into_bytes().into() }).collect(),
     };
     // A picture is not text.
-    package.parts.push(Part { name: "ppt/media/image1.png".into(), data: vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3, 255] });
+    package.parts.push(Part { name: "ppt/media/image1.png".into(), data: vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3, 255].into() });
     package.to_zip().unwrap()
 }
 

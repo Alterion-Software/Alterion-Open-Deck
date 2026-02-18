@@ -339,7 +339,7 @@ pub fn write(pres: &Presentation, kind: DeckKind) -> Result<Vec<u8>, Error> {
         _ => types.to_bytes(),
     };
     out.parts.retain(|p| p.name != CONTENT_TYPES);
-    out.parts.insert(0, package::Part { name: CONTENT_TYPES.into(), data: type_bytes });
+    out.parts.insert(0, package::Part { name: CONTENT_TYPES.into(), data: type_bytes.into() });
     Ok(out.to_zip()?)
 }
 
