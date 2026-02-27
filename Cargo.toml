@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/adk-core"]
+members = ["crates/adk-core", "crates/adk-render"]
 
 [workspace.package]
 version = "0.1.0-alpha"

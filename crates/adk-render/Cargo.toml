@@ -3,10 +3,16 @@ name = "adk-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Slides worked out into what to paint: inheritance resolved, colours resolved, shapes as paths, text as styled runs. Also the PDF export. No windowing."
+description = "Slides worked out into what to paint: inheritance resolved, colours resolved, text laid out, written as SVG. Also the pictures and the PDF export. No windowing."
 
 [dependencies]
 adk-core = { path = "../adk-core" }
 # The same PDF writer Open Sheets, Open Docs and Open Project export with.
 pdf-writer = "0.15.0"
 flate2 = "1"
+# The SVG renderer gpui itself draws SVG images with, so the pictures this
+# crate makes and the canvas agree, and the build carries one copy.
+resvg = "0.49"
+usvg = "0.49"
+# Advance widths, read from the font files the renderer draws with.
+ttf-parser = "0.25"
