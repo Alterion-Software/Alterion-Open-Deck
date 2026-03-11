@@ -1,0 +1,913 @@
+//! Title bar, Quick Access Toolbar, tab strip and the ribbon itself.
+//!
+//! Tab, group and command names follow PowerPoint, so the muscle memory
+//! carries over. Every button drawn does something: a command that is not
+//! built is not drawn, so the ribbon is an honest account of what the
+//! application can do. The frame (tab strip, pinning, the button kit) is the
+//! shell's, in `alterion_shell::ribbon`.
+
+use adk_core::edit::{BulletChoice, Order};
+use adk_core::text::{Align, Anchor};
+use adk_core::theme::BUILT_IN;
+use adk_core::transition::{GALLERY, Transition};
+use alterion_shell::controls::MenuOption;
+use alterion_shell::fontlist::{FontBox, Sources};
+use alterion_shell::ribbon::{
+    ComboBox, Kit as Pieces, LARGE, RibbonFrame, RibbonHost, RibbonView, SMALL, col, qat_button, row,
+};
+use alterion_shell::theme::ActiveTheme;
+use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
+
+use crate::keymap::Action;
+use crate::state::{AlignTo, AppState, BackstagePage, Dialog, Edit, RibbonTab, View};
+use crate::workspace::{Shared, run_action};
+
+/// The buttons a group is built from, for this ribbon.
+pub type Kit = Pieces<Ribbon>;
+
+/// A command that is one change to the state.
+fn act(f: impl Fn(&mut AppState) + 'static) -> impl Fn(&Shared, &mut Window, &mut App) + 'static {
+    move |shared: &Shared, _: &mut Window, cx: &mut App| shared.state.edit(cx, |s| f(s))
+}
+
+/// A command the keyboard has too, run exactly as the keyboard runs it.
+fn key(action: Action) -> impl Fn(&Shared, &mut Window, &mut App) + 'static {
+    move |shared: &Shared, window: &mut Window, cx: &mut App| run_action(shared, action, window, cx)
+}
+
+/// The font sizes the Font Size box offers, as PowerPoint's does.
+pub const FONT_SIZES: [&str; 22] = [
+    "8", "9", "10", "10.5", "11", "12", "14", "16", "18", "20", "24", "28", "32", "36", "40", "44", "48", "54", "60",
+    "66", "72", "80",
+];
+
+/// The colours the colour menus offer, with their names.
+pub const SWATCHES: [(u32, &str); 16] = [
+    (0x000000, "Black"),
+    (0xFFFFFF, "White"),
+    (0x595959, "Dark Grey"),
+    (0xA6A6A6, "Grey"),
+    (0xC00000, "Dark Red"),
+    (0xFF0000, "Red"),
+    (0xFFC000, "Orange"),
+    (0xFFFF00, "Yellow"),
+    (0x92D050, "Light Green"),
+    (0x00B050, "Green"),
+    (0x00B0F0, "Light Blue"),
+    (0x0070C0, "Blue"),
+    (0x002060, "Dark Blue"),
+    (0x7030A0, "Purple"),
+    (0x2F7F86, "Teal"),
+    (0xD9774B, "Terracotta"),
+];
+
+/// The shapes Insert, Shapes offers, as (preset, name).
+pub const SHAPES: [(&str, &str); 20] = [
+    ("rect", "Rectangle"),
+    ("roundRect", "Rounded Rectangle"),
+    ("ellipse", "Oval"),
+    ("triangle", "Isosceles Triangle"),
+    ("rtTriangle", "Right Triangle"),
+    ("diamond", "Diamond"),
+    ("pentagon", "Pentagon"),
+    ("hexagon", "Hexagon"),
+    ("octagon", "Octagon"),
+    ("parallelogram", "Parallelogram"),
+    ("trapezoid", "Trapezoid"),
+    ("star5", "Star: 5 Points"),
+    ("rightArrow", "Arrow: Right"),
+    ("leftArrow", "Arrow: Left"),
+    ("upArrow", "Arrow: Up"),
+    ("downArrow", "Arrow: Down"),
+    ("chevron", "Arrow: Chevron"),
+    ("wedgeRectCallout", "Speech Bubble: Rectangle"),
+    ("heart", "Heart"),
+    ("cloud", "Cloud"),
+];
+
+fn colour_options(none: &str) -> Vec<MenuOption> {
+    let mut options: Vec<MenuOption> =
+        SWATCHES.iter().map(|(v, name)| MenuOption::new("palette", name, &format!("{v:06x}"))).collect();
+    options.push(MenuOption::separator());
+    options.push(MenuOption::new("no-colour", none, "none"));
+    options
+}
+
+fn parse_colour(value: &str) -> Option<u32> {
+    u32::from_str_radix(value, 16).ok()
+}
+
+/// A size as PowerPoint writes it: 18, not 18.0.
+fn points_text(points: f64) -> String {
+    if points <= 0.0 {
+        String::new()
+    } else if points.fract() == 0.0 {
+        format!("{}", points as i32)
+    } else {
+        format!("{points:.1}")
+    }
+}
+
+pub struct TitleBar {
+    shared: Shared,
+}
+
+impl TitleBar {
+    pub fn new(shared: &Shared, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
+        Self { shared: shared.clone() }
+    }
+}
+
+impl Render for TitleBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = *cx.colours();
+        let state = self.shared.state.clone();
+        let (title, can_undo, can_redo, undo_label) = {
+            let s = state.read(cx);
+            (s.title(), s.can_undo(), s.can_redo(), s.undo_label())
+        };
+        let undo_tip = match undo_label {
+            Some(label) => format!("Undo {label} (Ctrl+Z)"),
+            None => "Undo (Ctrl+Z)".into(),
+        };
+        let quick = |id: &'static str, glyph: &'static str, tip: String, enabled: bool, action: Action| {
+            let shared = self.shared.clone();
+            qat_button(id, alterion_shell::icons::icon(glyph, 15.0, cx), &c)
+                .tooltip(alterion_shell::controls::Tooltip::text(tip))
+                .map(|b| {
+                    if enabled {
+                        b.on_click(move |_, window, cx| run_action(&shared, action, window, cx))
+                    } else {
+                        b.opacity(0.32)
+                    }
+                })
+                .into_any_element()
+        };
+        let buttons = vec![
+            quick("qat-save", "save", "Save (Ctrl+S)".into(), true, Action::Save),
+            quick("qat-undo", "undo", undo_tip, can_undo, Action::Undo),
+            quick("qat-redo", "redo", "Redo (Ctrl+Y)".into(), can_redo, Action::Redo),
+            quick("qat-show", "next-over", "Start From Beginning (F5)".into(), true, Action::StartShow),
+        ];
+        alterion_shell::ribbon::title_bar(title, buttons, crate::workspace::ask_to_quit(&state), window, cx)
+    }
+}
+
+pub struct Ribbon {
+    shared: Shared,
+    frame: RibbonFrame,
+    family: Entity<FontBox>,
+    size: Entity<ComboBox>,
+}
+
+impl Ribbon {
+    pub fn new(shared: &Shared, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
+        let state = shared.state.clone();
+        let family = {
+            let (read, theme, recent, write) = (state.clone(), state.clone(), state.clone(), state.clone());
+            let sources = Sources {
+                current: Box::new(move |cx| read.read(cx).text_look().family),
+                theme: Box::new(move |cx| {
+                    let s = theme.read(cx);
+                    let Some(t) = s.pres.themes.first() else { return Vec::new() };
+                    vec![(t.major_latin.clone(), "Headings"), (t.minor_latin.clone(), "Body")]
+                }),
+                recent: Box::new(move |cx| recent.read(cx).recent_fonts.clone()),
+                pick: Box::new(move |family, cx| write.edit(cx, |s| s.set_font(family))),
+            };
+            cx.new(|cx| FontBox::new((138.0, 22.0), sources, window, cx))
+        };
+        let size = {
+            let (read, write) = (state.clone(), state.clone());
+            let now = points_text(state.read(cx).text_look().points);
+            cx.new(|cx| {
+                ComboBox::new("combo-size", "Size", 54.0, &now, window, cx)
+                    .follow(move |cx| points_text(read.read(cx).text_look().points))
+                    .options(|| FONT_SIZES.iter().map(|s| s.to_string()).collect())
+                    .on_pick(move |value, cx| {
+                        if let Ok(points) = value.trim().parse::<f64>()
+                            && (1.0..=4000.0).contains(&points)
+                        {
+                            write.edit(cx, |s| s.set_size(points));
+                        }
+                    })
+            })
+        };
+        Self { shared: shared.clone(), frame: RibbonFrame::default(), family, size }
+    }
+
+    fn home_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (look, has_selection, layouts) = {
+            let s = k.host.state.read(cx);
+            (s.text_look(), !s.selected.is_empty() || s.editing.is_some(), s.layouts())
+        };
+        let cx: &App = cx;
+        let separator = || div().w(px(1.0)).h(px(15.0)).mx(px(4.0)).bg(k.c.line).into_any_element();
+
+        let clipboard = vec![
+            k.big("home-paste", "paste", "Paste", true, key(Action::Paste), cx),
+            col(vec![
+                k.small("home-cut", "cut", "Cut", has_selection, key(Action::Cut), cx),
+                k.small("home-copy", "copy", "Copy", has_selection, key(Action::Copy), cx),
+                k.small("home-duplicate", "copy", "Duplicate", true, key(Action::Duplicate), cx),
+            ]),
+        ];
+
+        let slides = vec![
+            layout_menu(k, "home-new-slide", "New Slide", &layouts, true, cx),
+            col(vec![
+                layout_menu(k, "home-layout", "Layout", &layouts, false, cx),
+                k.small("home-reset", "history", "Reset", true, act(|s| {
+                    if let Some(layout) = s.current().map(|sl| sl.layout) {
+                        s.set_layout(layout);
+                    }
+                }), cx),
+                k.small("home-delete-slide", "trash", "Delete Slide", true, act(|s| {
+                    let i = s.slide;
+                    s.delete_slide(i)
+                }), cx),
+            ]),
+        ];
+
+        let font = col(vec![
+            row(vec![
+                div().child(self.family.clone()).into_any_element(),
+                div().child(self.size.clone()).into_any_element(),
+                k.icon_button("font-grow", "grow-font", "Increase Font Size (Ctrl+])", key(Action::GrowFont), cx),
+                k.icon_button("font-shrink", "shrink-font", "Decrease Font Size (Ctrl+[)", key(Action::ShrinkFont), cx),
+                k.icon_button("font-clear", "clear", "Clear All Formatting", act(|s| s.clear_formatting()), cx),
+            ]),
+            row(vec![
+                k.toggle("font-bold", "bold", "Bold (Ctrl+B)", look.bold, key(Action::Bold), cx),
+                k.toggle("font-italic", "italic", "Italic (Ctrl+I)", look.italic, key(Action::Italic), cx),
+                k.toggle("font-underline", "underline", "Underline (Ctrl+U)", look.underline, key(Action::Underline), cx),
+                k.toggle("font-strike", "strikethrough", "Strikethrough", look.strike, act(|s| s.toggle_strike()), cx),
+                separator(),
+                k.menu(
+                    ("font-colour", "font-color"), "", SMALL, colour_options("Automatic"),
+                    |shared, value, _, cx| shared.state.edit(cx, |s| s.set_text_colour(parse_colour(value))),
+                    cx,
+                ),
+            ]),
+        ]);
+
+        let align_button = |id: &'static str, glyph: &'static str, tip: &'static str, how: Align, action: Action| {
+            k.toggle(id, glyph, tip, look.align == Some(how), key(action), cx)
+        };
+        let bullet_on = |b: &BulletChoice| matches!(b, BulletChoice::Char(_));
+        let numbered = |b: &BulletChoice| matches!(b, BulletChoice::Number(_));
+        let paragraph = col(vec![
+            row(vec![
+                k.menu(
+                    ("para-bullets", "outline"), "", SMALL,
+                    vec![
+                        MenuOption::new("outline", "Filled Round Bullets", "2022").checked(look.bullet.as_ref().is_some_and(bullet_on)),
+                        MenuOption::new("outline", "Hollow Square Bullets", "25a1"),
+                        MenuOption::new("outline", "Arrow Bullets", "27a2"),
+                        MenuOption::new("outline", "Check Mark Bullets", "2713"),
+                        MenuOption::new("outline", "Dash Bullets", "2013"),
+                        MenuOption::separator(),
+                        MenuOption::new("x", "None", ""),
+                    ],
+                    |shared, value, _, cx| {
+                        // The values are code points, so the source never holds a glyph the
+                        // interface font lacks.
+                        let glyph = u32::from_str_radix(value, 16).ok().and_then(char::from_u32);
+                        let choice = glyph.map_or(BulletChoice::None, |g| BulletChoice::Char(g.to_string()));
+                        shared.state.edit(cx, |s| s.set_bullets(choice.clone()))
+                    },
+                    cx,
+                ),
+                k.menu(
+                    ("para-numbering", "outline-number"), "", SMALL,
+                    vec![
+                        MenuOption::new("outline-number", "1. 2. 3.", "arabicPeriod").checked(look.bullet.as_ref().is_some_and(numbered)),
+                        MenuOption::new("outline-number", "1) 2) 3)", "arabicParenR"),
+                        MenuOption::new("outline-number", "I. II. III.", "romanUcPeriod"),
+                        MenuOption::new("outline-number", "A. B. C.", "alphaUcPeriod"),
+                        MenuOption::new("outline-number", "a) b) c)", "alphaLcParenR"),
+                        MenuOption::new("outline-number", "i. ii. iii.", "romanLcPeriod"),
+                        MenuOption::separator(),
+                        MenuOption::new("x", "None", ""),
+                    ],
+                    |shared, value, _, cx| {
+                        let choice = if value.is_empty() { BulletChoice::None } else { BulletChoice::Number(value.to_string()) };
+                        shared.state.edit(cx, |s| s.set_bullets(choice.clone()))
+                    },
+                    cx,
+                ),
+                separator(),
+                k.icon_button("para-outdent", "outdent", "Decrease List Level (Shift+Tab)", act(|s| s.step_level(-1)), cx),
+                k.icon_button("para-indent", "indent", "Increase List Level (Tab)", act(|s| s.step_level(1)), cx),
+                separator(),
+                k.menu(
+                    ("para-spacing", "line-spacing"), "", SMALL,
+                    ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"].iter().map(|v| MenuOption::new("line-spacing", v, v)).collect(),
+                    |shared, value, _, cx| {
+                        if let Ok(m) = value.parse::<f64>() {
+                            shared.state.edit(cx, |s| s.set_line_spacing(m))
+                        }
+                    },
+                    cx,
+                ),
+            ]),
+            row(vec![
+                align_button("para-left", "align-left", "Align Left (Ctrl+L)", Align::Left, Action::AlignLeft),
+                align_button("para-centre", "align-center", "Center (Ctrl+E)", Align::Centre, Action::AlignCentre),
+                align_button("para-right", "align-right", "Align Right (Ctrl+R)", Align::Right, Action::AlignRight),
+                align_button("para-justify", "align-justify", "Justify (Ctrl+J)", Align::Justify, Action::Justify),
+                separator(),
+                k.menu(
+                    ("para-anchor", "align-middle"), "", SMALL,
+                    vec![
+                        MenuOption::new("align-top", "Top", "t"),
+                        MenuOption::new("align-middle", "Middle", "ctr"),
+                        MenuOption::new("align-bottom", "Bottom", "b"),
+                    ],
+                    |shared, value, _, cx| {
+                        let anchor = match value {
+                            "t" => Anchor::Top,
+                            "b" => Anchor::Bottom,
+                            _ => Anchor::Middle,
+                        };
+                        shared.state.edit(cx, |s| s.set_anchor(anchor))
+                    },
+                    cx,
+                ),
+            ]),
+        ]);
+
+        let drawing = vec![
+            shapes_menu(k, "home-shapes", "Shapes", cx),
+            arrange_menu(k, cx),
+            col(vec![
+                k.menu(
+                    ("home-fill", "fill-color"), "Shape Fill", SMALL.enabled(has_selection), colour_options("No Fill"),
+                    |shared, value, _, cx| shared.state.edit(cx, |s| s.set_fill(parse_colour(value))),
+                    cx,
+                ),
+                k.menu(
+                    ("home-outline", "borders"), "Shape Outline", SMALL.enabled(has_selection), colour_options("No Outline"),
+                    |shared, value, _, cx| shared.state.edit(cx, |s| s.set_outline(parse_colour(value), None)),
+                    cx,
+                ),
+            ]),
+        ];
+
+        let editing = vec![col(vec![
+            k.small("home-find", "find", "Find", true, key(Action::Find), cx),
+            k.small("home-replace", "replace", "Replace", true, key(Action::Replace), cx),
+            k.small("home-select-all", "select-all", "Select All", true, key(Action::SelectAll), cx),
+        ])];
+
+        vec![
+            k.group("Clipboard", clipboard),
+            k.group("Slides", slides),
+            k.group("Font", vec![font]),
+            k.group("Paragraph", vec![paragraph]),
+            k.group("Drawing", drawing),
+            k.group("Editing", editing),
+        ]
+    }
+
+    fn insert_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let layouts = k.host.state.read(cx).layouts();
+        let typing_or_selected = {
+            let s = k.host.state.read(cx);
+            !s.selected.is_empty() || s.editing.is_some()
+        };
+        let cx: &App = cx;
+        vec![
+            k.group("Slides", vec![layout_menu(k, "insert-new-slide", "New Slide", &layouts, true, cx)]),
+            k.group("Tables", vec![k.big("insert-table", "tables", "Table", true, act(|s| s.dialog = Some(Dialog::InsertTable)), cx)]),
+            k.group("Images", vec![k.big("insert-picture", "image", "Pictures", true, key(Action::InsertPicture), cx)]),
+            k.group("Illustrations", vec![shapes_menu(k, "insert-shapes", "Shapes", cx)]),
+            k.group("Links", vec![k.big("insert-link", "link", "Link", typing_or_selected, key(Action::InsertLink), cx)]),
+            k.group(
+                "Text",
+                vec![
+                    k.big("insert-textbox", "shape-text", "Text Box", true, key(Action::InsertTextBox), cx),
+                    k.big("insert-header", "page-break", "Header & Footer", true, act(|s| s.dialog = Some(Dialog::HeaderFooter)), cx),
+                ],
+            ),
+        ]
+    }
+
+    fn design_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let current = k.host.state.read(cx).theme_name();
+        let cx: &App = cx;
+        let themes: Vec<AnyElement> = BUILT_IN
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| theme_tile(k, i, spec, spec.name == current, cx))
+            .collect();
+        vec![
+            k.group("Themes", vec![row(themes)]),
+            k.group(
+                "Customize",
+                vec![
+                    k.big("design-size", "scale", "Slide Size", true, act(|s| s.dialog = Some(Dialog::SlideSize)), cx),
+                    k.menu(
+                        ("design-background", "fill-color"), "Format Background", LARGE,
+                        {
+                            let mut o = colour_options("Reset Background");
+                            o.push(MenuOption::separator());
+                            o.push(MenuOption::new("fill-color", "Apply Current to All", "all"));
+                            o
+                        },
+                        |shared, value, _, cx| shared.state.edit(cx, |s| match value {
+                            "all" => {
+                                let bg = s.current().and_then(|sl| sl.background.clone());
+                                let all = s.pres.slides.len();
+                                s.change("Format Background", |p| {
+                                    for i in 0..all {
+                                        if let Some(sl) = p.slide_mut(i) {
+                                            sl.background = bg.clone();
+                                        }
+                                    }
+                                });
+                            }
+                            v => s.set_background(parse_colour(v), false),
+                        }),
+                        cx,
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    fn transitions_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = k.host.state.read(cx).transition().cloned();
+        let kind = t.as_ref().map(|t| t.kind.clone()).unwrap_or_default();
+        let cx: &App = cx;
+        let tiles: Vec<AnyElement> = GALLERY
+            .iter()
+            .map(|(name, label)| {
+                let on = kind == *name || (name.is_empty() && t.is_none());
+                let value = name.to_string();
+                k.check(transition_id(name), label, on, act(move |s| {
+                    let value = value.clone();
+                    s.set_transition(move |t| {
+                        *t = if value.is_empty() {
+                            None
+                        } else {
+                            let mut n = t.clone().unwrap_or_else(Transition::default);
+                            n.kind = value.clone();
+                            n.dir = None;
+                            Some(n)
+                        }
+                    })
+                }), cx)
+            })
+            .collect();
+        let mut columns: Vec<AnyElement> = Vec::new();
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            columns.push(col(tiles.by_ref().take(3).collect()));
+        }
+        let has = t.is_some();
+        let duration = t.as_ref().map(|t| t.duration()).unwrap_or(0);
+        let on_click = t.as_ref().is_none_or(|t| t.on_click);
+        let after = t.as_ref().and_then(|t| t.after_ms);
+        vec![
+            k.group("Transition to This Slide", vec![row(columns)]),
+            k.group(
+                "Effect Options",
+                vec![k.menu(
+                    ("trans-effect", "options"), "Effect Options", LARGE.enabled(has),
+                    vec![
+                        MenuOption::new("caret-left", "From Right", "l"),
+                        MenuOption::new("caret-right", "From Left", "r"),
+                        MenuOption::new("caret-up", "From Bottom", "u"),
+                        MenuOption::new("caret-down", "From Top", "d"),
+                        MenuOption::separator(),
+                        MenuOption::new("x", "Default", ""),
+                    ],
+                    |shared, value, _, cx| {
+                        let dir = (!value.is_empty()).then(|| value.to_string());
+                        shared.state.edit(cx, |s| s.set_transition(|t| if let Some(t) = t { t.dir = dir.clone() }))
+                    },
+                    cx,
+                )],
+            ),
+            k.group(
+                "Timing",
+                vec![col(vec![
+                    k.menu(
+                        ("trans-duration", "history"), format!("Duration: {:.2}s", duration as f64 / 1000.0), SMALL.enabled(has),
+                        ["250", "500", "750", "1000", "1500", "2000", "3000"].iter().map(|v| MenuOption::new("history", &format!("{:.2} s", v.parse::<f64>().unwrap_or(0.0) / 1000.0), v)).collect(),
+                        |shared, value, _, cx| {
+                            let ms = value.parse().ok();
+                            shared.state.edit(cx, |s| s.set_transition(|t| if let Some(t) = t { t.duration_ms = ms }))
+                        },
+                        cx,
+                    ),
+                    k.check("trans-click", "On Mouse Click", on_click, act(move |s| s.set_transition(|t| {
+                        let mut n = t.clone().unwrap_or_default();
+                        n.on_click = !on_click;
+                        *t = Some(n);
+                    })), cx),
+                    k.menu(
+                        ("trans-after", "history"), match after { Some(ms) => format!("After: {:.0}s", ms as f64 / 1000.0), None => "After: off".into() }, SMALL,
+                        ["", "2000", "3000", "5000", "10000", "15000", "30000"].iter().map(|v| {
+                            let label = if v.is_empty() { "Off".to_string() } else { format!("{} s", v.parse::<u32>().unwrap_or(0) / 1000) };
+                            MenuOption::new("history", &label, v)
+                        }).collect(),
+                        |shared, value, _, cx| {
+                            let ms: Option<u32> = value.parse().ok();
+                            shared.state.edit(cx, |s| s.set_transition(|t| {
+                                let mut n = t.clone().unwrap_or_default();
+                                n.after_ms = ms;
+                                *t = Some(n);
+                            }))
+                        },
+                        cx,
+                    ),
+                ]), k.big("trans-all", "check", "Apply To All", has, act(|s| s.transition_to_all()), cx)],
+            ),
+        ]
+    }
+
+    fn show_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let hidden = k.host.state.read(cx).current().is_some_and(|s| s.hidden);
+        let cx: &App = cx;
+        vec![
+            k.group(
+                "Start Slide Show",
+                vec![
+                    k.big("show-start", "next-over", "From Beginning", true, key(Action::StartShow), cx),
+                    k.big("show-current", "caret-right", "From Current Slide", true, key(Action::StartFromCurrent), cx),
+                ],
+            ),
+            k.group(
+                "Set Up",
+                vec![k.big("show-hide", if hidden { "eye" } else { "eye-off" }, if hidden { "Unhide Slide" } else { "Hide Slide" }, true, act(|s| {
+                    let i = s.slide;
+                    s.toggle_hidden(i)
+                }), cx)],
+            ),
+        ]
+    }
+
+    fn view_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (view, notes, zoom) = {
+            let s = k.host.state.read(cx);
+            (s.view, s.show_notes, s.zoom_percent())
+        };
+        let cx: &App = cx;
+        vec![
+            k.group(
+                "Presentation Views",
+                vec![
+                    k.big("view-normal", "layout", if view == View::Normal { "Normal (on)" } else { "Normal" }, true, act(|s| s.view = View::Normal), cx),
+                    k.big("view-sorter", "arrange-all", "Slide Sorter", true, act(|s| {
+                        s.commit_typing();
+                        s.view = View::Sorter
+                    }), cx),
+                ],
+            ),
+            k.group("Show", vec![k.check("view-notes", "Notes", notes, act(|s| s.show_notes = !s.show_notes), cx)]),
+            k.group(
+                "Zoom",
+                vec![
+                    k.menu(
+                        ("view-zoom", "zoom-in"), format!("Zoom {zoom}%"), LARGE,
+                        crate::state::ZOOM_STEPS.iter().map(|z| MenuOption::new("zoom-in", &format!("{z}%"), &z.to_string()).checked(*z == zoom)).collect(),
+                        |shared, value, _, cx| {
+                            if let Ok(z) = value.parse() {
+                                shared.state.edit(cx, |s| s.zoom = Some(z))
+                            }
+                        },
+                        cx,
+                    ),
+                    k.big("view-fit", "scale", "Fit to Window", true, key(Action::FitToWindow), cx),
+                ],
+            ),
+        ]
+    }
+
+    fn help_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let cx: &App = cx;
+        vec![k.group(
+            "Help",
+            vec![
+                k.big("help-support", "support", "Support", true, act(|s| s.show_support()), cx),
+                k.big("help-keys", "settings", "Keyboard Shortcuts", true, act(|s| {
+                    s.options_page = crate::state::OptionsPage::Keyboard;
+                    s.backstage = Some(BackstagePage::Options)
+                }), cx),
+                k.big("help-about", "badge-info", "About", true, act(|s| s.backstage = Some(BackstagePage::About)), cx),
+            ],
+        )]
+    }
+
+    fn shape_format_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (count, groups) = {
+            let s = k.host.state.read(cx);
+            let shapes = s.selected_shapes();
+            (shapes.len(), shapes.iter().any(|sh| matches!(sh, adk_core::shape::Shape::Group(_))))
+        };
+        let cx: &App = cx;
+        let edit_shape = k.menu(
+            ("fmt-edit-shape", "shapes"), "Change Shape", SMALL,
+            SHAPES.iter().map(|(p, n)| MenuOption::new("shapes", n, p)).collect(),
+            |shared, value, _, cx| shared.state.edit(cx, |s| s.change_geometry(value)),
+            cx,
+        );
+        vec![
+            k.group("Insert Shapes", vec![shapes_menu(k, "fmt-shapes", "Shapes", cx), col(vec![edit_shape, k.small("fmt-textbox", "shape-text", "Text Box", true, key(Action::InsertTextBox), cx)])]),
+            k.group(
+                "Shape Styles",
+                vec![col(vec![
+                    k.menu(("fmt-fill", "fill-color"), "Shape Fill", SMALL, colour_options("No Fill"),
+                        |shared, value, _, cx| shared.state.edit(cx, |s| s.set_fill(parse_colour(value))), cx),
+                    k.menu(("fmt-outline", "borders"), "Shape Outline", SMALL, colour_options("No Outline"),
+                        |shared, value, _, cx| shared.state.edit(cx, |s| s.set_outline(parse_colour(value), None)), cx),
+                    k.menu(("fmt-weight", "line-spacing"), "Weight", SMALL,
+                        ["0.25", "0.5", "0.75", "1", "1.5", "2.25", "3", "4.5", "6"].iter().map(|w| MenuOption::new("line-spacing", &format!("{w} pt"), w)).collect(),
+                        |shared, value, _, cx| {
+                            if let Ok(w) = value.parse() {
+                                shared.state.edit(cx, |s| s.set_outline_width(w))
+                            }
+                        }, cx),
+                ])],
+            ),
+            k.group(
+                "Accessibility",
+                vec![k.big("fmt-alt", "tag", "Alt Text", count == 1, act(|s| s.dialog = Some(Dialog::AltText)), cx)],
+            ),
+            k.group(
+                "Arrange",
+                vec![
+                    col(vec![
+                        k.small("fmt-forward", "caret-up", "Bring Forward", true, act(|s| s.reorder(Order::Forward)), cx),
+                        k.small("fmt-backward", "caret-down", "Send Backward", true, act(|s| s.reorder(Order::Backward)), cx),
+                        k.small("fmt-front", "move", "Bring to Front", true, act(|s| s.reorder(Order::Front)), cx),
+                    ]),
+                    col(vec![
+                        k.small("fmt-back", "move", "Send to Back", true, act(|s| s.reorder(Order::Back)), cx),
+                        k.small("fmt-group", "group-by", "Group", count >= 2, key(Action::Group), cx),
+                        k.small("fmt-ungroup", "group-by", "Ungroup", groups, key(Action::Ungroup), cx),
+                    ]),
+                    col(vec![align_menu(k, cx), rotate_menu(k, cx)]),
+                ],
+            ),
+            k.group(
+                "Size",
+                vec![col(vec![
+                    k.small("fmt-size", "scale", "Size and Position...", count == 1, act(|s| s.dialog = Some(Dialog::ShapeSize)), cx),
+                ])],
+            ),
+        ]
+    }
+}
+
+fn transition_id(name: &str) -> &'static str {
+    // Ids must be static; the gallery is fixed, so the index names it.
+    const IDS: [&str; 14] = [
+        "trans-0", "trans-1", "trans-2", "trans-3", "trans-4", "trans-5", "trans-6", "trans-7", "trans-8", "trans-9",
+        "trans-10", "trans-11", "trans-12", "trans-13",
+    ];
+    GALLERY.iter().position(|(n, _)| *n == name).map_or("trans-x", |i| IDS[i])
+}
+
+/// New Slide (`add`) or Layout: the layouts, by name.
+fn layout_menu(k: &Kit, id: &'static str, caption: &str, layouts: &[(adk_core::LayoutRef, String)], add: bool, cx: &App) -> AnyElement {
+    let options = layouts
+        .iter()
+        .map(|(l, name)| MenuOption::new("layout", name, &format!("{}:{}", l.master, l.layout)))
+        .collect();
+    let fit = if add { LARGE } else { SMALL };
+    k.menu(
+        (id, if add { "plus" } else { "layout" }), caption.to_string(), fit, options,
+        move |shared, value, _, cx| {
+            let mut parts = value.split(':').filter_map(|p| p.parse::<usize>().ok());
+            if let (Some(master), Some(layout)) = (parts.next(), parts.next()) {
+                let l = adk_core::LayoutRef { master, layout };
+                shared.state.edit(cx, |s| if add { s.new_slide(Some(l)) } else { s.set_layout(l) });
+            }
+        },
+        cx,
+    )
+}
+
+fn shapes_menu(k: &Kit, id: &'static str, caption: &str, cx: &App) -> AnyElement {
+    k.menu(
+        (id, "shapes"), caption.to_string(), LARGE,
+        SHAPES.iter().map(|(p, n)| MenuOption::new("shapes", n, p)).collect(),
+        |shared, value, _, cx| {
+            let name = SHAPES.iter().find(|(p, _)| *p == value).map_or("Shape", |(_, n)| n);
+            shared.state.edit(cx, |s| s.insert_shape(value, name))
+        },
+        cx,
+    )
+}
+
+fn arrange_menu(k: &Kit, cx: &App) -> AnyElement {
+    k.menu(
+        ("home-arrange", "arrange-all"), "Arrange", LARGE,
+        vec![
+            MenuOption::new("move", "Bring to Front", "front"),
+            MenuOption::new("move", "Send to Back", "back"),
+            MenuOption::new("caret-up", "Bring Forward", "forward"),
+            MenuOption::new("caret-down", "Send Backward", "backward"),
+            MenuOption::separator(),
+            MenuOption::new("group-by", "Group", "group"),
+            MenuOption::new("group-by", "Ungroup", "ungroup"),
+            MenuOption::separator(),
+            MenuOption::new("align-left", "Align Left", "left"),
+            MenuOption::new("align-center", "Align Center", "centre"),
+            MenuOption::new("align-right", "Align Right", "right"),
+            MenuOption::new("align-top", "Align Top", "top"),
+            MenuOption::new("align-middle", "Align Middle", "middle"),
+            MenuOption::new("align-bottom", "Align Bottom", "bottom"),
+            MenuOption::new("arrange-all", "Distribute Horizontally", "dist-h"),
+            MenuOption::new("arrange-all", "Distribute Vertically", "dist-v"),
+        ],
+        |shared, value, _, cx| shared.state.edit(cx, |s| arrange(s, value)),
+        cx,
+    )
+}
+
+fn align_menu(k: &Kit, cx: &App) -> AnyElement {
+    k.menu(
+        ("fmt-align", "align-left"), "Align", SMALL,
+        vec![
+            MenuOption::new("align-left", "Align Left", "left"),
+            MenuOption::new("align-center", "Align Center", "centre"),
+            MenuOption::new("align-right", "Align Right", "right"),
+            MenuOption::separator(),
+            MenuOption::new("align-top", "Align Top", "top"),
+            MenuOption::new("align-middle", "Align Middle", "middle"),
+            MenuOption::new("align-bottom", "Align Bottom", "bottom"),
+            MenuOption::separator(),
+            MenuOption::new("arrange-all", "Distribute Horizontally", "dist-h"),
+            MenuOption::new("arrange-all", "Distribute Vertically", "dist-v"),
+        ],
+        |shared, value, _, cx| shared.state.edit(cx, |s| arrange(s, value)),
+        cx,
+    )
+}
+
+fn rotate_menu(k: &Kit, cx: &App) -> AnyElement {
+    k.menu(
+        ("fmt-rotate", "history"), "Rotate", SMALL,
+        vec![
+            MenuOption::new("redo", "Rotate Right 90\u{b0}", "right"),
+            MenuOption::new("undo", "Rotate Left 90\u{b0}", "left"),
+            MenuOption::new("swap", "Flip Vertical", "flip-v"),
+            MenuOption::new("swap", "Flip Horizontal", "flip-h"),
+        ],
+        |shared, value, _, cx| shared.state.edit(cx, |s| match value {
+            "right" => s.rotate(90),
+            "left" => s.rotate(-90),
+            "flip-v" => s.flip(false),
+            _ => s.flip(true),
+        }),
+        cx,
+    )
+}
+
+/// The Arrange and Align commands, by the value their menus pick.
+pub fn arrange(s: &mut AppState, value: &str) {
+    match value {
+        "front" => s.reorder(Order::Front),
+        "back" => s.reorder(Order::Back),
+        "forward" => s.reorder(Order::Forward),
+        "backward" => s.reorder(Order::Backward),
+        "group" => s.group(),
+        "ungroup" => s.ungroup(),
+        "left" => s.align(AlignTo::Left),
+        "centre" => s.align(AlignTo::Centre),
+        "right" => s.align(AlignTo::Right),
+        "top" => s.align(AlignTo::Top),
+        "middle" => s.align(AlignTo::Middle),
+        "bottom" => s.align(AlignTo::Bottom),
+        "dist-h" => s.distribute(true),
+        "dist-v" => s.distribute(false),
+        _ => {}
+    }
+}
+
+/// One theme in the Design tab's gallery: its colours as a strip, its name
+/// under them.
+fn theme_tile(k: &Kit, index: usize, spec: &adk_core::theme::ThemeSpec, on: bool, cx: &App) -> AnyElement {
+    let c = k.c;
+    let state = k.host.state.clone();
+    let swatch = |rgb: u32| div().flex_1().h_full().bg(gpui::rgb(rgb));
+    const IDS: [&str; 4] = ["theme-0", "theme-1", "theme-2", "theme-3"];
+    let _ = cx;
+    div()
+        .id(IDS[index.min(3)])
+        .w(px(84.0))
+        .h(px(62.0))
+        .flex()
+        .flex_col()
+        .rounded(px(3.0))
+        .border_1()
+        .border_color(if on { c.accent } else { c.line })
+        .when(on, |d| d.border_2())
+        .overflow_hidden()
+        .hover(move |s| s.border_color(c.accent_bright))
+        .tooltip(alterion_shell::controls::Tooltip::text(spec.name))
+        .on_click(move |_, _, cx| state.edit(cx, |s| s.apply_theme(index)))
+        .child(
+            div()
+                .flex_1()
+                .bg(gpui::rgb(spec.colours[1]))
+                .p(px(5.0))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(div().text_size(px(13.0)).font_family(SharedString::from(spec.major)).text_color(gpui::rgb(spec.colours[0])).child("Aa")),
+        )
+        .child(div().h(px(8.0)).flex().children((4..10).map(|i| swatch(spec.colours[i]))))
+        .child(div().h(px(14.0)).px(px(4.0)).text_size(px(10.0)).bg(c.surface_2).text_color(c.ink_soft).child(spec.name))
+        .into_any_element()
+}
+
+impl Render for Ribbon {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        alterion_shell::ribbon::render(self, cx)
+    }
+}
+
+impl RibbonView for Ribbon {
+    type Host = Shared;
+
+    fn host(&self) -> &Shared {
+        &self.shared
+    }
+
+    fn frame(&mut self) -> &mut RibbonFrame {
+        &mut self.frame
+    }
+
+    fn frame_ref(&self) -> &RibbonFrame {
+        &self.frame
+    }
+
+    fn groups(&mut self, tab: RibbonTab, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        match tab {
+            RibbonTab::Home => self.home_tab(k, cx),
+            RibbonTab::Insert => self.insert_tab(k, cx),
+            RibbonTab::Design => self.design_tab(k, cx),
+            RibbonTab::Transitions => self.transitions_tab(k, cx),
+            RibbonTab::SlideShow => self.show_tab(k, cx),
+            RibbonTab::View => self.view_tab(k, cx),
+            RibbonTab::Help => self.help_tab(k, cx),
+            RibbonTab::ShapeFormat => self.shape_format_tab(k, cx),
+        }
+    }
+
+    fn something_open(&self, cx: &App) -> bool {
+        self.family.read(cx).is_open() || self.size.read(cx).is_open()
+    }
+}
+
+impl RibbonHost for Shared {
+    type Tab = RibbonTab;
+
+    fn tabs(&self) -> &'static [RibbonTab] {
+        &RibbonTab::ORDER
+    }
+
+    fn label(&self, tab: RibbonTab) -> &'static str {
+        tab.label()
+    }
+
+    fn current(&self, cx: &App) -> RibbonTab {
+        let s = self.state.read(cx);
+        // The contextual tab goes when what it formats does.
+        if s.tab == RibbonTab::ShapeFormat && s.selected.is_empty() { RibbonTab::Home } else { s.tab }
+    }
+
+    fn select(&self, tab: RibbonTab, cx: &mut App) {
+        self.state.edit(cx, |s| s.tab = tab);
+    }
+
+    fn collapsed(&self, cx: &App) -> bool {
+        self.state.read(cx).ribbon_collapsed
+    }
+
+    fn set_collapsed(&self, collapsed: bool, cx: &mut App) {
+        self.state.edit(cx, |s| s.ribbon_collapsed = collapsed);
+    }
+
+    fn open_file_menu(&self, cx: &mut App) {
+        self.state.edit(cx, |s| {
+            s.commit_typing();
+            s.backstage = Some(BackstagePage::Info)
+        });
+    }
+
+    fn contextual(&self) -> Option<RibbonTab> {
+        Some(RibbonTab::ShapeFormat)
+    }
+
+    fn contextual_banner(&self, cx: &App) -> Option<SharedString> {
+        (!self.state.read(cx).selected.is_empty()).then(|| SharedString::from("Shape"))
+    }
+}

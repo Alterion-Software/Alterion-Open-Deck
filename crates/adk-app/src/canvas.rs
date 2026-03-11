@@ -1,0 +1,1029 @@
+//! The slide being edited.
+//!
+//! The slide is drawn by `adk-render` into an image, at the size it is
+//! shown, so the text breaks exactly where the PDF and the show break it.
+//! Over the image this view draws what is not part of the slide: the
+//! selection, its handles, the caret and the selected text. Typing changes
+//! the model directly and the slide is drawn again, so what is typed is shown
+//! in the slide's own font, size and colour as it is typed.
+//!
+//! ```text
+//!   canvas div (focus, keys, mouse)
+//!   +- canvas() element        records where the view is on screen
+//!   +- img                     the slide, from pictures::slide
+//!   +- selection boxes, handles, rotation handle
+//!   +- caret and text selection, while typing
+//!   +- marquee, while dragging out a selection
+//! ```
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use adk_core::shape::{Shape, Xfrm};
+use adk_render::Placed;
+use adk_render::layout::{Laid, Line};
+use alterion_shell::theme::ActiveTheme;
+use gpui::{
+    Bounds, Context, CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    RenderImage, ScrollEvent, Window, canvas, div, img, prelude::*, px,
+};
+
+use crate::state::{AppState, ContextMenu, Edit};
+use crate::workspace::Shared;
+
+/// EMU per pixel at 100%: 96 pixels to the inch.
+pub const EMU_PER_PX: f64 = 9525.0;
+
+/// The space kept around the slide when it is fitted to the window.
+const MARGIN: f32 = 28.0;
+
+/// How near a handle the pointer has to be to take it, in pixels.
+const HANDLE_REACH: f32 = 7.0;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Drag {
+    None,
+    /// Moving the selection; `begun` once the first step was recorded.
+    Move { start: (f64, f64), originals: Vec<(u32, Xfrm)>, begun: bool },
+    /// Dragging a handle: which side in x and y (-1, 0, 1).
+    Resize { id: u32, handle: (i8, i8), start: (f64, f64), original: Xfrm, begun: bool },
+    Rotate { id: u32, original: Xfrm, begun: bool },
+    /// A box dragged out over empty slide, in EMU.
+    Marquee { start: (f64, f64), now: (f64, f64) },
+    /// Selecting text by dragging.
+    Text,
+}
+
+/// The slide as last drawn.
+struct Rendered {
+    key: (u64, usize, u32, u64),
+    image: Arc<RenderImage>,
+    placed: Vec<Placed>,
+}
+
+/// Where the slide sits in the view this frame.
+#[derive(Debug, Clone, Copy, Default)]
+struct Frame {
+    /// The view's top left on the window.
+    view: (f32, f32),
+    /// The slide's top left in the view.
+    origin: (f32, f32),
+    /// Pixels per EMU.
+    scale: f64,
+}
+
+impl Frame {
+    /// A window position as a point on the slide, in EMU.
+    fn to_slide(self, x: f32, y: f32) -> (f64, f64) {
+        (
+            f64::from(x - self.view.0 - self.origin.0) / self.scale,
+            f64::from(y - self.view.1 - self.origin.1) / self.scale,
+        )
+    }
+
+    /// A point on the slide as a position in the view.
+    fn to_view(self, x: f64, y: f64) -> (f32, f32) {
+        (self.origin.0 + (x * self.scale) as f32, self.origin.1 + (y * self.scale) as f32)
+    }
+}
+
+pub struct Canvas {
+    shared: Shared,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    rendered: Option<Rendered>,
+    retired: Vec<Arc<RenderImage>>,
+    drag: Drag,
+    scroll: (f32, f32),
+    frame: Frame,
+}
+
+impl Canvas {
+    pub fn new(shared: &Shared, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe(&shared.state, |_, _, cx| cx.notify()).detach();
+        Self {
+            shared: shared.clone(),
+            bounds: Rc::new(Cell::new(Bounds::default())),
+            rendered: None,
+            retired: Vec::new(),
+            drag: Drag::None,
+            scroll: (0.0, 0.0),
+            frame: Frame::default(),
+        }
+    }
+
+    fn state(&self) -> &gpui::Entity<AppState> {
+        &self.shared.state
+    }
+
+    /// The shapes as drawn, topmost last.
+    fn placed(&self) -> &[Placed] {
+        self.rendered.as_ref().map_or(&[], |r| r.placed.as_slice())
+    }
+
+    fn placed_box(&self, id: u32) -> Option<Xfrm> {
+        self.placed().iter().find(|p| p.id == id).map(|p| p.xfrm)
+    }
+
+    /// The topmost shape under a point on the slide.
+    fn shape_at(&self, x: f64, y: f64) -> Option<u32> {
+        let slop = 4.0 / self.frame.scale;
+        self.placed()
+            .iter()
+            .rev()
+            .find(|p| {
+                let (l, t) = (p.xfrm.off.x.0 as f64, p.xfrm.off.y.0 as f64);
+                let (w, h) = (p.xfrm.ext.cx.0 as f64, p.xfrm.ext.cy.0 as f64);
+                x >= l - slop && x <= l + w + slop && y >= t - slop && y <= t + h + slop
+            })
+            .map(|p| p.id)
+    }
+
+    /// The handle of the one selected shape under a window position.
+    fn handle_at(&self, s: &AppState, x: f32, y: f32) -> Option<HandleHit> {
+        if s.selected.len() != 1 || s.editing.is_some() {
+            return None;
+        }
+        let id = s.selected[0];
+        let b = self.placed_box(id)?;
+        let (l, t) = self.frame.to_view(b.off.x.0 as f64, b.off.y.0 as f64);
+        let (r, bt) = self.frame.to_view((b.off.x.0 + b.ext.cx.0) as f64, (b.off.y.0 + b.ext.cy.0) as f64);
+        let (x, y) = (x - self.frame.view.0, y - self.frame.view.1);
+        let near = |hx: f32, hy: f32| (x - hx).abs() <= HANDLE_REACH && (y - hy).abs() <= HANDLE_REACH;
+        if near((l + r) / 2.0, t - ROTATE_OFFSET) {
+            return Some(HandleHit::Rotate(id, b));
+        }
+        for (hx, hy) in HANDLES {
+            let px_ = match hx {
+                -1 => l,
+                0 => (l + r) / 2.0,
+                _ => r,
+            };
+            let py_ = match hy {
+                -1 => t,
+                0 => (t + bt) / 2.0,
+                _ => bt,
+            };
+            if near(px_, py_) {
+                return Some(HandleHit::Resize(id, (hx, hy), b));
+            }
+        }
+        None
+    }
+
+    // ---- the mouse -------------------------------------------------------------
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.shared.canvas_focus, cx);
+        let (wx, wy) = (f32::from(event.position.x), f32::from(event.position.y));
+        let (x, y) = self.frame.to_slide(wx, wy);
+        let shift = event.modifiers.shift;
+        let add = shift || event.modifiers.control || event.modifiers.platform;
+        let state = self.state().clone();
+
+        // Typing: a click in the shape moves the caret.
+        let editing = state.read(cx).editing.clone();
+        if let Some(e) = &editing
+            && self.shape_at(x, y) == Some(e.shape)
+        {
+            if let Some(at) = self.text_hit(e.shape, x, y, cx) {
+                state.edit(cx, |s| {
+                    match event.click_count {
+                        2 => {
+                            if let Some(body) = s.current().and_then(|sl| sl.shape(e.shape)).and_then(Shape::text) {
+                                let (a, b) = adk_core::typing::word_at(body, at);
+                                s.move_caret(a, false);
+                                s.move_caret(b, true);
+                            }
+                        }
+                        n if n >= 3 => {
+                            if let Some(body) = s.current().and_then(|sl| sl.shape(e.shape)).and_then(Shape::text) {
+                                let (p, _) = adk_core::typing::locate(body, at);
+                                let len = body.paragraphs.get(p).map(|p| p.text().chars().count()).unwrap_or(0);
+                                let a = adk_core::typing::position(body, p, 0);
+                                s.move_caret(a, false);
+                                s.move_caret(a + len, true);
+                            }
+                        }
+                        _ => s.move_caret(at, shift),
+                    }
+                    if let Some(e) = s.editing.as_mut() {
+                        e.goal_x = None;
+                    }
+                });
+            }
+            self.drag = Drag::Text;
+            cx.notify();
+            return;
+        }
+
+        if let Some(hit) = self.handle_at(state.read(cx), wx, wy) {
+            self.drag = match hit {
+                HandleHit::Resize(id, handle, original) => Drag::Resize { id, handle, start: (x, y), original, begun: false },
+                HandleHit::Rotate(id, original) => Drag::Rotate { id, original, begun: false },
+            };
+            return;
+        }
+
+        match self.shape_at(x, y) {
+            Some(id) => {
+                let (already, has_text) = {
+                    let s = state.read(cx);
+                    (
+                        s.selected == vec![id],
+                        s.current().and_then(|sl| sl.shape(id)).is_some_and(|sh| matches!(sh, Shape::Sp(_))),
+                    )
+                };
+                // A second click on a selected shape, or a double click,
+                // starts typing where it landed.
+                if has_text && !add && (event.click_count >= 2 || (already && self.in_text(id, x, y, cx))) {
+                    let at = self.text_hit(id, x, y, cx);
+                    state.edit(cx, |s| s.start_typing(id, at));
+                    self.drag = Drag::Text;
+                    return;
+                }
+                let selected_now = state.edit(cx, |s| {
+                    if add {
+                        s.select(id, true);
+                    } else if !s.selected.contains(&id) {
+                        s.select(id, false);
+                    } else {
+                        s.commit_typing();
+                    }
+                    s.selected.clone()
+                });
+                let originals = {
+                    let s = state.read(cx);
+                    selected_now
+                        .iter()
+                        .filter_map(|id| s.current()?.shape(*id).filter(|sh| sh.placeholder().is_none() || sh.xfrm().is_some()).map(|_| *id))
+                        .filter_map(|id| self.placed_box(id).map(|b| (id, b)))
+                        .collect()
+                };
+                self.drag = Drag::Move { start: (x, y), originals, begun: false };
+            }
+            None => {
+                state.edit(cx, |s| {
+                    if !add {
+                        s.deselect();
+                    }
+                    s.context_menu = None;
+                });
+                self.drag = Drag::Marquee { start: (x, y), now: (x, y) };
+            }
+        }
+        cx.notify();
+    }
+
+    fn right_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.shared.canvas_focus, cx);
+        let (wx, wy) = (f32::from(event.position.x), f32::from(event.position.y));
+        let (x, y) = self.frame.to_slide(wx, wy);
+        let hit = self.shape_at(x, y);
+        self.state().edit(cx, |s| {
+            match hit {
+                Some(id) if s.editing.as_ref().is_some_and(|e| e.shape == id) => {}
+                Some(id) if !s.selected.contains(&id) => s.select(id, false),
+                Some(_) => {}
+                None => s.deselect(),
+            }
+            s.context_menu = Some(ContextMenu::Canvas { x: f64::from(wx), y: f64::from(wy) });
+        });
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (x, y) = self.frame.to_slide(f32::from(event.position.x), f32::from(event.position.y));
+        let shift = event.modifiers.shift;
+        let state = self.state().clone();
+        let grid = |v: f64| v.round() as i64;
+        match &mut self.drag {
+            Drag::None => {}
+            Drag::Move { start, originals, begun } => {
+                let (dx, dy) = (x - start.0, y - start.1);
+                if !*begun {
+                    if (dx.abs() + dy.abs()) * self.frame.scale < 3.0 {
+                        return;
+                    }
+                    state.edit(cx, |s| s.begin("Move"));
+                    *begun = true;
+                }
+                // Shift keeps the move straight across or down.
+                let (dx, dy) = if shift { if dx.abs() > dy.abs() { (dx, 0.0) } else { (0.0, dy) } } else { (dx, dy) };
+                let originals = originals.clone();
+                state.edit(cx, |s| {
+                    for (id, o) in &originals {
+                        let mut n = *o;
+                        n.off.x.0 = o.off.x.0 + grid(dx);
+                        n.off.y.0 = o.off.y.0 + grid(dy);
+                        s.set_xfrm_live(*id, n);
+                    }
+                });
+            }
+            Drag::Resize { id, handle, start, original, begun } => {
+                if !*begun {
+                    state.edit(cx, |s| s.begin("Size"));
+                    *begun = true;
+                }
+                let keep = shift || is_picture(state.read(cx), *id);
+                let n = resized(original, *handle, x - start.0, y - start.1, keep && handle.0 != 0 && handle.1 != 0);
+                let id = *id;
+                state.edit(cx, |s| s.set_xfrm_live(id, n));
+            }
+            Drag::Rotate { id, original, begun } => {
+                if !*begun {
+                    state.edit(cx, |s| s.begin("Rotate"));
+                    *begun = true;
+                }
+                let cx_ = original.off.x.0 as f64 + original.ext.cx.0 as f64 / 2.0;
+                let cy_ = original.off.y.0 as f64 + original.ext.cy.0 as f64 / 2.0;
+                let mut degrees = (y - cy_).atan2(x - cx_).to_degrees() + 90.0;
+                if shift {
+                    degrees = (degrees / 15.0).round() * 15.0;
+                }
+                let mut n = *original;
+                n.rot.0 = ((degrees * 60_000.0).round() as i32).rem_euclid(21_600_000);
+                let id = *id;
+                state.edit(cx, |s| s.set_xfrm_live(id, n));
+            }
+            Drag::Marquee { now, .. } => {
+                *now = (x, y);
+                cx.notify();
+            }
+            Drag::Text => {
+                let Some(id) = state.read(cx).editing.as_ref().map(|e| e.shape) else { return };
+                if let Some(at) = self.text_hit(id, x, y, cx) {
+                    state.edit(cx, |s| s.move_caret(at, true));
+                }
+            }
+        }
+    }
+
+    fn mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Drag::Marquee { start, now } = std::mem::replace(&mut self.drag, Drag::None) {
+            let (l, r) = (start.0.min(now.0), start.0.max(now.0));
+            let (t, b) = (start.1.min(now.1), start.1.max(now.1));
+            if (r - l) * self.frame.scale > 3.0 {
+                let inside: Vec<u32> = self
+                    .placed()
+                    .iter()
+                    .filter(|p| {
+                        let (x, y) = (p.xfrm.off.x.0 as f64, p.xfrm.off.y.0 as f64);
+                        x >= l && y >= t && x + p.xfrm.ext.cx.0 as f64 <= r && y + p.xfrm.ext.cy.0 as f64 <= b
+                    })
+                    .map(|p| p.id)
+                    .collect();
+                self.state().edit(cx, |s| {
+                    for id in inside {
+                        if !s.selected.contains(&id) {
+                            s.selected.push(id);
+                        }
+                    }
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    fn scroll_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.0));
+        if event.modifiers.control || event.modifiers.platform {
+            let up = f32::from(delta.y) > 0.0;
+            self.state().edit(cx, |s| if up { s.zoom_in() } else { s.zoom_out() });
+            return;
+        }
+        let zoomed = self.state().read(cx).zoom.is_some();
+        if !zoomed {
+            // Fitted, the wheel turns the slides, as PowerPoint's does.
+            let dy = f32::from(delta.y);
+            if dy.abs() > 0.5 {
+                self.state().edit(cx, |s| s.step_slide(if dy < 0.0 { 1 } else { -1 }));
+            }
+            return;
+        }
+        self.scroll.0 -= f32::from(delta.x);
+        self.scroll.1 -= f32::from(delta.y);
+        cx.notify();
+    }
+
+    // ---- text geometry ------------------------------------------------------------
+
+    /// The text of a shape as laid out, and where it starts on the slide.
+    fn laid(&self, id: u32, cx: &gpui::App) -> Option<(Laid, f64, f64)> {
+        let s = self.state().read(cx);
+        adk_render::svg::shape_text(&s.pres, s.slide, id)
+    }
+
+    fn in_text(&self, id: u32, x: f64, y: f64, cx: &gpui::App) -> bool {
+        let Some((laid, x0, y0)) = self.laid(id, cx) else { return false };
+        let top = y0 + laid.offset;
+        y >= top && y <= top + laid.height.max(1.0) && x >= x0
+    }
+
+    /// The text position nearest a point on the slide.
+    fn text_hit(&self, id: u32, x: f64, y: f64, cx: &gpui::App) -> Option<usize> {
+        let (laid, x0, y0) = self.laid(id, cx)?;
+        let (p, off) = hit(&laid, x - x0, y - y0);
+        let s = self.state().read(cx);
+        let body = s.current()?.shape(id)?.text()?;
+        Some(adk_core::typing::position(body, p, off))
+    }
+
+    // ---- the keyboard ---------------------------------------------------------------
+
+    fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        let m = keys.modifiers;
+        let command = m.control || m.platform;
+        let state = self.state().clone();
+        let editing = state.read(cx).editing.clone();
+        let handled = match editing {
+            Some(e) => self.typing_key(&e, keys.key.as_str(), keys.key_char.as_deref(), m.shift, command, m.alt, cx),
+            None => self.object_key(keys.key.as_str(), keys.key_char.as_deref(), m.shift, command, m.alt, cx),
+        };
+        if handled {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    /// A key while typing. True when it was used.
+    #[allow(clippy::too_many_arguments)]
+    fn typing_key(
+        &mut self,
+        e: &crate::state::TextEdit,
+        key: &str,
+        typed: Option<&str>,
+        shift: bool,
+        command: bool,
+        alt: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let state = self.state().clone();
+        let body_len = |cx: &gpui::App| {
+            let s = state.read(cx);
+            s.current().and_then(|sl| sl.shape(e.shape)).and_then(Shape::text).map(adk_core::typing::len).unwrap_or(0)
+        };
+        match key {
+            "escape" => {
+                state.edit(cx, |s| {
+                    let id = e.shape;
+                    s.commit_typing();
+                    if s.current().is_some_and(|sl| sl.shape(id).is_some()) {
+                        s.selected = vec![id];
+                    }
+                });
+                true
+            }
+            "enter" if !command && !alt => {
+                state.edit(cx, |s| s.type_text(if shift { "\u{b}" } else { "\n" }));
+                true
+            }
+            "backspace" => {
+                state.edit(cx, |s| s.delete_text(false, command));
+                true
+            }
+            "delete" => {
+                state.edit(cx, |s| s.delete_text(true, command));
+                true
+            }
+            "tab" if !command => {
+                // Tab and Shift+Tab move a paragraph a level in or out.
+                state.edit(cx, |s| s.step_level(if shift { -1 } else { 1 }));
+                true
+            }
+            "left" | "right" => {
+                let forward = key == "right";
+                state.edit(cx, |s| {
+                    let Some(e) = s.editing.clone() else { return };
+                    let body = s.current().and_then(|sl| sl.shape(e.shape)).and_then(Shape::text).cloned().unwrap_or_default();
+                    let to = if e.has_selection() && !shift {
+                        if forward { e.range().1 } else { e.range().0 }
+                    } else if command {
+                        if forward { adk_core::typing::word_right(&body, e.caret) } else { adk_core::typing::word_left(&body, e.caret) }
+                    } else if forward {
+                        e.caret + 1
+                    } else {
+                        e.caret.saturating_sub(1)
+                    };
+                    s.move_caret(to, shift);
+                    if let Some(e) = s.editing.as_mut() {
+                        e.goal_x = None;
+                    }
+                });
+                true
+            }
+            "home" | "end" => {
+                let end = key == "end";
+                let to = if command {
+                    Some(if end { body_len(cx) } else { 0 })
+                } else {
+                    self.line_edge(e, end, cx)
+                };
+                if let Some(to) = to {
+                    state.edit(cx, |s| s.move_caret(to, shift));
+                }
+                true
+            }
+            "up" | "down" => {
+                if let Some((to, goal)) = self.vertical(e, key == "down", cx) {
+                    state.edit(cx, |s| {
+                        s.move_caret(to, shift);
+                        if let Some(e) = s.editing.as_mut() {
+                            e.goal_x = Some(goal);
+                        }
+                    });
+                }
+                true
+            }
+            _ => {
+                if command || alt {
+                    return false;
+                }
+                match typed {
+                    Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                        let text = text.to_string();
+                        state.edit(cx, |s| s.type_text(&text));
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// A key with shapes selected and nothing being typed.
+    fn object_key(&mut self, key: &str, typed: Option<&str>, shift: bool, command: bool, alt: bool, cx: &mut Context<Self>) -> bool {
+        let state = self.state().clone();
+        let selected = state.read(cx).selected.clone();
+        // A step is a tenth of an inch, or a pixel's worth with Ctrl.
+        let step = if command { (EMU_PER_PX / self.frame.scale.max(1e-9) * self.frame.scale).max(9525.0) as i64 } else { 91_440 };
+        match key {
+            "escape" => {
+                if selected.is_empty() {
+                    return false;
+                }
+                state.edit(cx, |s| s.deselect());
+                true
+            }
+            "left" | "right" | "up" | "down" if !selected.is_empty() && !alt => {
+                let (dx, dy) = match key {
+                    "left" => (-step, 0),
+                    "right" => (step, 0),
+                    "up" => (0, -step),
+                    _ => (0, step),
+                };
+                state.edit(cx, |s| s.nudge(dx, dy));
+                true
+            }
+            "up" | "left" if selected.is_empty() => {
+                state.edit(cx, |s| s.step_slide(-1));
+                true
+            }
+            "down" | "right" if selected.is_empty() => {
+                state.edit(cx, |s| s.step_slide(1));
+                true
+            }
+            "home" if selected.is_empty() => {
+                state.edit(cx, |s| s.go_to_slide(0));
+                true
+            }
+            "end" if selected.is_empty() => {
+                state.edit(cx, |s| {
+                    let last = s.pres.slides.len() - 1;
+                    s.go_to_slide(last)
+                });
+                true
+            }
+            "tab" => {
+                // Tab walks through the slide's shapes.
+                let ids: Vec<u32> = self.placed().iter().map(|p| p.id).collect();
+                if ids.is_empty() {
+                    return true;
+                }
+                let at = selected.first().and_then(|id| ids.iter().position(|i| i == id));
+                let next = match at {
+                    Some(i) if shift => ids[(i + ids.len() - 1) % ids.len()],
+                    Some(i) => ids[(i + 1) % ids.len()],
+                    None => ids[0],
+                };
+                state.edit(cx, |s| s.select(next, false));
+                true
+            }
+            "enter" | "f2" if selected.len() == 1 => {
+                let id = selected[0];
+                state.edit(cx, |s| s.start_typing(id, None));
+                true
+            }
+            "backspace" if !selected.is_empty() => {
+                state.edit(cx, |s| s.delete_selected());
+                true
+            }
+            _ => {
+                if command || alt || selected.len() != 1 {
+                    return false;
+                }
+                // Typing with a shape selected replaces its text.
+                match typed {
+                    Some(text) if !text.is_empty() && !text.chars().any(char::is_control) => {
+                        let id = selected[0];
+                        let text = text.to_string();
+                        state.edit(cx, |s| {
+                            s.start_typing(id, None);
+                            if s.editing.is_some() {
+                                s.select_all();
+                                s.type_text(&text);
+                            }
+                        });
+                        true
+                    }
+                    _ => false,
+                }
+            }
+        }
+    }
+
+    /// The start or end of the caret's line.
+    fn line_edge(&self, e: &crate::state::TextEdit, end: bool, cx: &gpui::App) -> Option<usize> {
+        let (laid, _, _) = self.laid(e.shape, cx)?;
+        let s = self.state().read(cx);
+        let body = s.current()?.shape(e.shape)?.text()?;
+        let (p, off) = adk_core::typing::locate(body, e.caret);
+        let (_, _, _, li) = caret_at(&laid, p, off)?;
+        let (a, b) = line_range(&laid.lines[li]).unwrap_or((off, off));
+        Some(adk_core::typing::position(body, p, if end { b } else { a }))
+    }
+
+    /// The position a line up or down, keeping to the column the caret
+    /// started in.
+    fn vertical(&self, e: &crate::state::TextEdit, down: bool, cx: &gpui::App) -> Option<(usize, f64)> {
+        let (laid, _, _) = self.laid(e.shape, cx)?;
+        let s = self.state().read(cx);
+        let body = s.current()?.shape(e.shape)?.text()?;
+        let (p, off) = adk_core::typing::locate(body, e.caret);
+        let (x, _, _, li) = caret_at(&laid, p, off)?;
+        let goal = e.goal_x.unwrap_or(x);
+        let target = if down { li + 1 } else { li.checked_sub(1)? };
+        let Some(line) = laid.lines.get(target) else {
+            // Past the last line is the end; above the first, the start.
+            return Some((if down { adk_core::typing::len(body) } else { 0 }, goal));
+        };
+        let y = line.top + laid.offset + line.height / 2.0;
+        let (p, off) = hit(&laid, goal, y);
+        Some((adk_core::typing::position(body, p, off), goal))
+    }
+}
+
+/// A handle under the pointer.
+enum HandleHit {
+    Resize(u32, (i8, i8), Xfrm),
+    Rotate(u32, Xfrm),
+}
+
+/// The eight sizing handles, as (x, y) sides.
+const HANDLES: [(i8, i8); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
+
+/// How far above the top the rotation handle sits, in pixels.
+const ROTATE_OFFSET: f32 = 22.0;
+
+fn is_picture(s: &AppState, id: u32) -> bool {
+    s.current().and_then(|sl| sl.shape(id)).is_some_and(|sh| matches!(sh, Shape::Pic(_)))
+}
+
+/// A box after its `handle` was dragged by `dx`, `dy` EMU. `keep` holds the
+/// proportions, as a corner of a picture does.
+pub fn resized(o: &Xfrm, handle: (i8, i8), dx: f64, dy: f64, keep: bool) -> Xfrm {
+    let (mut l, mut t) = (o.off.x.0 as f64, o.off.y.0 as f64);
+    let (mut r, mut b) = (l + o.ext.cx.0 as f64, t + o.ext.cy.0 as f64);
+    match handle.0 {
+        -1 => l += dx,
+        1 => r += dx,
+        _ => {}
+    }
+    match handle.1 {
+        -1 => t += dy,
+        1 => b += dy,
+        _ => {}
+    }
+    if keep && o.ext.cx.0 > 0 && o.ext.cy.0 > 0 {
+        let ratio = o.ext.cy.0 as f64 / o.ext.cx.0 as f64;
+        let w = (r - l).abs();
+        let h = w * ratio;
+        if handle.1 == -1 {
+            t = b - h;
+        } else {
+            b = t + h;
+        }
+    }
+    let min = 9525.0;
+    let (l2, r2) = (l.min(r), l.max(r).max(l.min(r) + min));
+    let (t2, b2) = (t.min(b), t.max(b).max(t.min(b) + min));
+    let mut n = *o;
+    n.off.x.0 = l2.round() as i64;
+    n.off.y.0 = t2.round() as i64;
+    n.ext.cx.0 = (r2 - l2).round() as i64;
+    n.ext.cy.0 = (b2 - t2).round() as i64;
+    n
+}
+
+// ---- text geometry, on the renderer's layout --------------------------------------
+
+/// The characters a line holds, as offsets in its paragraph.
+pub fn line_range(line: &Line) -> Option<(usize, usize)> {
+    let pieces: Vec<_> = line.pieces.iter().filter(|p| p.range.0 != usize::MAX).collect();
+    let a = pieces.iter().map(|p| p.range.0).min()?;
+    let b = pieces.iter().map(|p| p.range.1).max()?;
+    Some((a, b))
+}
+
+/// Where in a line an offset falls, across from the text's left edge.
+pub fn x_in_line(line: &Line, offset: usize) -> f64 {
+    let pieces: Vec<_> = line.pieces.iter().filter(|p| p.range.0 != usize::MAX).collect();
+    for p in &pieces {
+        if offset >= p.range.0 && offset <= p.range.1 {
+            let before: String = p.text.chars().take(offset - p.range.0).collect();
+            return p.x + adk_render::fonts::metrics(&p.family, p.bold, p.italic).width(&before, p.size);
+        }
+    }
+    match (pieces.first(), pieces.last()) {
+        (Some(first), _) if offset < first.range.0 => first.x,
+        (_, Some(last)) => last.x + last.width,
+        _ => line.pieces.last().map_or(0.0, |p| p.x + p.width),
+    }
+}
+
+/// The caret for paragraph `p`, offset `off`: (x, top, height, line index).
+/// At the join of two wrapped lines the caret goes to the start of the
+/// second, as it does in PowerPoint.
+pub fn caret_at(laid: &Laid, p: usize, off: usize) -> Option<(f64, f64, f64, usize)> {
+    let lines: Vec<usize> = laid.lines.iter().enumerate().filter(|(_, l)| l.paragraph == p).map(|(i, _)| i).collect();
+    let last = *lines.last()?;
+    for &i in &lines {
+        let line = &laid.lines[i];
+        let range = line_range(line);
+        let fits = match range {
+            Some((_, b)) => off < b || i == last,
+            None => true,
+        };
+        // A line that ends at a forced break holds its end too.
+        let next_starts_later = laid.lines.get(i + 1).filter(|n| n.paragraph == p).and_then(line_range).is_some_and(|(a, _)| a > off);
+        if fits || next_starts_later {
+            return Some((x_in_line(line, off), line.top + laid.offset, line.height, i));
+        }
+    }
+    let line = &laid.lines[last];
+    Some((x_in_line(line, off), line.top + laid.offset, line.height, last))
+}
+
+/// The paragraph and offset nearest a point, relative to the text's top left.
+pub fn hit(laid: &Laid, x: f64, y: f64) -> (usize, usize) {
+    if laid.lines.is_empty() {
+        return (0, 0);
+    }
+    let index = laid
+        .lines
+        .iter()
+        .position(|l| y < l.top + laid.offset + l.height)
+        .unwrap_or(laid.lines.len() - 1);
+    let line = &laid.lines[index];
+    let Some((a, b)) = line_range(line) else {
+        // An empty line: its paragraph's start, or after the break before.
+        let prev_end = laid.lines[..index].iter().rev().take_while(|l| l.paragraph == line.paragraph).find_map(line_range).map_or(0, |r| r.1 + 1);
+        return (line.paragraph, prev_end);
+    };
+    let mut best = (a, f64::MAX);
+    for off in a..=b {
+        let d = (x_in_line(line, off) - x).abs();
+        if d < best.1 {
+            best = (off, d);
+        }
+    }
+    (line.paragraph, best.0)
+}
+
+impl Render for Canvas {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+        let c = *cx.colours();
+        let bounds = self.bounds.get();
+        let (aw, ah) = (f32::from(bounds.size.width).max(200.0), f32::from(bounds.size.height).max(150.0));
+
+        let (key, sw_emu, sh_emu, zoom, selected, editing) = {
+            let s = self.state().read(cx);
+            (
+                (s.generation, s.slide, 0u32, crate::pictures::design_key(&s.pres)),
+                s.pres.slide_size.cx.0.max(1) as f64,
+                s.pres.slide_size.cy.0.max(1) as f64,
+                s.zoom,
+                s.selected.clone(),
+                s.editing.clone(),
+            )
+        };
+        let fit = ((f64::from(aw - 2.0 * MARGIN)) / sw_emu).min(f64::from(ah - 2.0 * MARGIN) / sh_emu).max(1e-6);
+        let fitted_zoom = (fit * EMU_PER_PX * 100.0).round().clamp(1.0, 1000.0) as u16;
+        if self.state().read(cx).fitted_zoom != fitted_zoom {
+            let state = self.state().clone();
+            cx.defer(move |cx| state.update(cx, |s, _| s.fitted_zoom = fitted_zoom));
+        }
+        let scale = zoom.map_or(fit, |z| f64::from(z) / 100.0 / EMU_PER_PX);
+        let (pw, ph) = ((sw_emu * scale) as f32, (sh_emu * scale) as f32);
+        // Centred while it fits, scrolled when it does not.
+        let max_scroll = ((pw + 2.0 * MARGIN - aw).max(0.0), (ph + 2.0 * MARGIN - ah).max(0.0));
+        if zoom.is_none() {
+            self.scroll = (0.0, 0.0);
+        }
+        self.scroll = (self.scroll.0.clamp(0.0, max_scroll.0), self.scroll.1.clamp(0.0, max_scroll.1));
+        let ox = if pw + 2.0 * MARGIN <= aw { (aw - pw) / 2.0 } else { MARGIN - self.scroll.0 };
+        let oy = if ph + 2.0 * MARGIN <= ah { (ah - ph) / 2.0 } else { MARGIN - self.scroll.1 };
+        self.frame = Frame { view: (f32::from(bounds.origin.x), f32::from(bounds.origin.y)), origin: (ox, oy), scale };
+
+        // The slide, drawn again only when it or its size changed.
+        let device = (f64::from(pw) * f64::from(window.scale_factor())).round() as u32;
+        let key = (key.0, key.1, device, key.3);
+        if self.rendered.as_ref().is_none_or(|r| r.key != key) && device > 0 {
+            let drawn = {
+                let s = self.state().read(cx);
+                crate::pictures::slide(&s.pres, s.slide, f64::from(device), true)
+            };
+            if let Some((image, placed)) = drawn
+                && let Some(old) = self.rendered.replace(Rendered { key, image, placed })
+            {
+                self.retired.push(old.image);
+            }
+        }
+
+        let cell = self.bounds.clone();
+        let mut root = div()
+            .id("canvas")
+            .key_context("Canvas")
+            .track_focus(&self.shared.canvas_focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .size_full()
+            .overflow_hidden()
+            .bg(c.surface_3)
+            .cursor(match self.drag {
+                Drag::Move { .. } => CursorStyle::ClosedHand,
+                Drag::Text => CursorStyle::IBeam,
+                _ => CursorStyle::Arrow,
+            })
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_down))
+            .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_scroll(cx.listener(Self::scroll_wheel))
+            .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full());
+
+        if let Some(r) = &self.rendered {
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(ox))
+                    .top(px(oy))
+                    .w(px(pw))
+                    .h(px(ph))
+                    .shadow_md()
+                    .child(img(r.image.clone()).w(px(pw)).h(px(ph))),
+            );
+        }
+
+        // The selection.
+        let frame = self.frame;
+        let rect = |x: f64, y: f64, w: f64, h: f64| {
+            let (l, t) = frame.to_view(x, y);
+            (l, t, (w * frame.scale) as f32, (h * frame.scale) as f32)
+        };
+        for id in &selected {
+            let Some(b) = self.placed_box(*id) else { continue };
+            let (l, t, w, h) = rect(b.off.x.0 as f64, b.off.y.0 as f64, b.ext.cx.0 as f64, b.ext.cy.0 as f64);
+            let typing_here = editing.as_ref().is_some_and(|e| e.shape == *id);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(l - 1.0))
+                    .top(px(t - 1.0))
+                    .w(px(w + 2.0))
+                    .h(px(h + 2.0))
+                    .border_1()
+                    .when(typing_here, |d| d.border_dashed())
+                    .border_color(c.accent),
+            );
+            if selected.len() == 1 && !typing_here {
+                for (hx, hy) in HANDLES {
+                    let x = match hx {
+                        -1 => l,
+                        0 => l + w / 2.0,
+                        _ => l + w,
+                    };
+                    let y = match hy {
+                        -1 => t,
+                        0 => t + h / 2.0,
+                        _ => t + h,
+                    };
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(x - 4.0))
+                            .top(px(y - 4.0))
+                            .size(px(8.0))
+                            .bg(c.paper)
+                            .border_1()
+                            .border_color(c.accent)
+                            .rounded(px(if hx != 0 && hy != 0 { 4.0 } else { 1.0 })),
+                    );
+                }
+                root = root
+                    .child(div().absolute().left(px(l + w / 2.0)).top(px(t - ROTATE_OFFSET)).w(px(1.0)).h(px(ROTATE_OFFSET)).bg(c.accent))
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(l + w / 2.0 - 5.0))
+                            .top(px(t - ROTATE_OFFSET - 5.0))
+                            .size(px(10.0))
+                            .rounded(px(5.0))
+                            .bg(c.paper)
+                            .border_1()
+                            .border_color(c.accent),
+                    );
+            }
+        }
+
+        // The caret and the selected text.
+        if let Some(e) = &editing {
+            let s = self.state().read(cx);
+            if let (Some((laid, x0, y0)), Some(body)) =
+                (adk_render::svg::shape_text(&s.pres, s.slide, e.shape), s.current().and_then(|sl| sl.shape(e.shape)).and_then(Shape::text))
+            {
+                if e.has_selection() {
+                    let (a, b) = e.range();
+                    for line in &laid.lines {
+                        let Some((la, lb)) = line_range(line) else { continue };
+                        let start = adk_core::typing::position(body, line.paragraph, la);
+                        let end = adk_core::typing::position(body, line.paragraph, lb);
+                        let (sa, sb) = (a.max(start), b.min(end));
+                        if sa >= sb && !(a <= start && b > end) {
+                            continue;
+                        }
+                        let xa = x_in_line(line, sa.saturating_sub(start) + la);
+                        let xb = if b > end { x_in_line(line, lb) + line.height * 0.25 } else { x_in_line(line, sb - start + la) };
+                        let (l, t, w, h) = rect(x0 + xa, y0 + line.top + laid.offset, xb - xa, line.height);
+                        root = root.child(div().absolute().left(px(l)).top(px(t)).w(px(w.max(1.0))).h(px(h)).bg(c.selection).opacity(0.55));
+                    }
+                }
+                let (p, off) = adk_core::typing::locate(body, e.caret);
+                if let Some((x, top, h, _)) = caret_at(&laid, p, off) {
+                    let (l, t, _, hh) = rect(x0 + x, y0 + top, 0.0, h);
+                    root = root.child(div().absolute().left(px(l)).top(px(t)).w(px(1.5)).h(px(hh.max(8.0))).bg(c.ink));
+                }
+            }
+        }
+
+        if let Drag::Marquee { start, now } = self.drag {
+            let (l, t, w, h) = rect(start.0.min(now.0), start.1.min(now.1), (start.0 - now.0).abs(), (start.1 - now.1).abs());
+            root = root.child(div().absolute().left(px(l)).top(px(t)).w(px(w)).h(px(h)).border_1().border_color(c.accent).bg(c.accent_dim).opacity(0.6));
+        }
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_corner_drag_grows_the_box_and_keeps_proportion_when_asked() {
+        let o = Xfrm::new(100_000, 100_000, 200_000, 100_000);
+        let n = resized(&o, (1, 1), 100_000.0, 0.0, true);
+        assert_eq!((n.ext.cx.0, n.ext.cy.0), (300_000, 150_000));
+        let n = resized(&o, (-1, 0), 50_000.0, 0.0, false);
+        assert_eq!((n.off.x.0, n.ext.cx.0), (150_000, 150_000));
+    }
+
+    #[test]
+    fn dragging_past_the_far_edge_flips_rather_than_inverting() {
+        let o = Xfrm::new(0, 0, 100_000, 100_000);
+        let n = resized(&o, (1, 0), -150_000.0, 0.0, false);
+        assert!(n.ext.cx.0 > 0);
+        assert_eq!(n.off.x.0, -50_000);
+    }
+
+    #[test]
+    fn the_caret_and_a_click_agree_on_laid_text() {
+        let pres = adk_core::templates::blank(&adk_core::theme::BUILT_IN[0]);
+        let mut pres = pres;
+        let id = pres.slides[0].tree[0].id().unwrap();
+        pres.slide_mut(0).unwrap().tree[0].text_or_new().unwrap().set_plain_text("Hello world");
+        let (laid, _, _) = adk_render::svg::shape_text(&pres, 0, id).unwrap();
+        let (x, top, h, _) = caret_at(&laid, 0, 5).unwrap();
+        assert_eq!(hit(&laid, x, top + h / 2.0), (0, 5));
+        assert!(x_in_line(&laid.lines[0], 0) < x);
+    }
+}

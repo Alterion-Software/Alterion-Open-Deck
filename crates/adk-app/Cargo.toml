@@ -1,0 +1,28 @@
+[package]
+name = "adk-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The crate keeps its short name so `cargo run -p adk-app` still works; the
+# binary is named for the product, because a process list shows that name.
+[[bin]]
+name = "alterion-open-deck"
+path = "src/main.rs"
+
+[dependencies]
+# The shared base of the Alterion applications: window chrome, theme, icons,
+# controls, the ribbon and File menu frames, the account, updates, handoff,
+# recovery, settings and the launcher. Beside this repository, by path.
+alterion-open-app-shell = { path = "../../../alterion-open-app-shell/crates/alterion-open-app-shell" }
+adk-core = { path = "../adk-core" }
+adk-render = { path = "../adk-render" }
+chrono.workspace = true
+serde_json.workspace = true
+gpui = "0.3.0"
+# `wayland` and `x11` are off by default, and without either one gpui falls
+# back to its headless backend: the process runs and no window appears.
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+# The frames gpui's images are made of; the slide is drawn by adk-render and
+# handed over as pixels.
+image = { version = "0.25", default-features = false }

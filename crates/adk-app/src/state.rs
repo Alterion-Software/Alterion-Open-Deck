@@ -1,0 +1,2442 @@
+//! Application state and every command the ribbon can fire.
+//!
+//! One `Entity<AppState>` is created at the root and handed to every view.
+//! Changes to the presentation go through methods here rather than being
+//! written inline in the views, so the undo history and the unsaved changes
+//! mark cannot be forgotten. The deck itself is `adk_core::Presentation`;
+//! what lives here is everything around it: which slide is up, what is
+//! selected, the text being typed, which page of the File menu is open.
+
+use std::path::{Path, PathBuf};
+
+use adk_core::edit::{self, BulletChoice, Order};
+use adk_core::history::History;
+use adk_core::shape::{Fill, Geometry, Line, Shape, Xfrm, new_preset, new_text_box};
+use adk_core::text::{Align, RunProps, TextBody};
+use adk_core::theme::{BUILT_IN, Colour};
+use adk_core::transition::Transition;
+use adk_core::units::{Emu, Hpt};
+use adk_core::{DeckKind, Presentation, typing};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RibbonTab {
+    Home,
+    Insert,
+    Design,
+    Transitions,
+    SlideShow,
+    View,
+    Help,
+    /// The contextual tab, offered while shapes are selected.
+    ShapeFormat,
+}
+
+impl RibbonTab {
+    /// The tabs the strip always shows, in PowerPoint's order.
+    pub const ORDER: [RibbonTab; 7] = [
+        RibbonTab::Home,
+        RibbonTab::Insert,
+        RibbonTab::Design,
+        RibbonTab::Transitions,
+        RibbonTab::SlideShow,
+        RibbonTab::View,
+        RibbonTab::Help,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RibbonTab::Home => "Home",
+            RibbonTab::Insert => "Insert",
+            RibbonTab::Design => "Design",
+            RibbonTab::Transitions => "Transitions",
+            RibbonTab::SlideShow => "Slide Show",
+            RibbonTab::View => "View",
+            RibbonTab::Help => "Help",
+            RibbonTab::ShapeFormat => "Shape Format",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackstagePage {
+    Home,
+    Info,
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Print,
+    Export,
+    Account,
+    About,
+    Options,
+}
+
+impl BackstagePage {
+    pub fn label(self) -> &'static str {
+        match self {
+            BackstagePage::Home => "Home",
+            BackstagePage::Info => "Info",
+            BackstagePage::New => "New",
+            BackstagePage::Open => "Open",
+            BackstagePage::Save => "Save",
+            BackstagePage::SaveAs => "Save As",
+            BackstagePage::Print => "Print",
+            BackstagePage::Export => "Export",
+            BackstagePage::Account => "Account",
+            BackstagePage::About => "About",
+            BackstagePage::Options => "Options",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            BackstagePage::Home => "home",
+            BackstagePage::Info => "info-circle",
+            BackstagePage::New => "file-new",
+            BackstagePage::Open => "folder-open",
+            BackstagePage::Save => "save-mono",
+            BackstagePage::SaveAs => "save-as",
+            BackstagePage::Print => "printer",
+            BackstagePage::Export => "file-output",
+            BackstagePage::Account => "account",
+            BackstagePage::About => "badge-info",
+            BackstagePage::Options => "settings",
+        }
+    }
+}
+
+/// Categories down the left of the Options page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionsPage {
+    General,
+    Display,
+    Account,
+    Keyboard,
+}
+
+impl OptionsPage {
+    pub const ORDER: [OptionsPage; 4] = [OptionsPage::General, OptionsPage::Display, OptionsPage::Account, OptionsPage::Keyboard];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OptionsPage::General => "General",
+            OptionsPage::Display => "Display",
+            OptionsPage::Account => "Alterion Account",
+            OptionsPage::Keyboard => "Keyboard",
+        }
+    }
+}
+
+/// Writing the state from outside a view of it: `update` then `notify`, so
+/// a change is never left undrawn.
+pub trait Edit {
+    fn edit<R>(&self, cx: &mut gpui::App, f: impl FnOnce(&mut AppState) -> R) -> R;
+}
+
+impl Edit for gpui::Entity<AppState> {
+    fn edit<R>(&self, cx: &mut gpui::App, f: impl FnOnce(&mut AppState) -> R) -> R {
+        self.update(cx, |state, cx| {
+            let out = f(state);
+            cx.notify();
+            out
+        })
+    }
+}
+
+/// How the window shows the deck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// Thumbnails, the slide and its notes.
+    Normal,
+    /// Every slide as a tile, to reorder and pick from.
+    Sorter,
+}
+
+/// An open right-click menu and the window position it was opened at.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ContextMenu {
+    /// On the slide: on a shape when one is selected, on the slide otherwise.
+    Canvas { x: f64, y: f64 },
+    /// On a slide's thumbnail.
+    Thumb { x: f64, y: f64, slide: usize },
+}
+
+impl ContextMenu {
+    pub fn position(&self) -> (f64, f64) {
+        match *self {
+            ContextMenu::Canvas { x, y } | ContextMenu::Thumb { x, y, .. } => (x, y),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dialog {
+    UnsavedChanges(PendingAction),
+    Recover(crate::recovery::Recovered),
+    UpdateAvailable,
+    ConfirmOverwrite { path: PathBuf, beside: PathBuf },
+    Find { replace: bool },
+    InsertTable,
+    InsertPicture,
+    InsertLink,
+    HeaderFooter,
+    SlideSize,
+    AltText,
+    ShapeSize,
+    Message { title: String, body: String },
+}
+
+/// What the user was doing when unsaved work got in the way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingAction {
+    Quit,
+    Close,
+    /// Start a new presentation in one of the built-in themes, by index.
+    New(usize),
+    Open(PathBuf),
+}
+
+impl PendingAction {
+    pub fn describe(&self) -> &'static str {
+        match self {
+            PendingAction::Quit => "closing",
+            PendingAction::Close => "closing this presentation",
+            PendingAction::New(_) => "starting a new presentation",
+            PendingAction::Open(_) => "opening another presentation",
+        }
+    }
+}
+
+/// The zoom steps the status bar and the View tab move between, in percent.
+pub const ZOOM_STEPS: [u16; 11] = [25, 33, 50, 66, 75, 100, 125, 150, 200, 300, 400];
+
+/// The network work that can be under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Working {
+    SigningIn,
+    SigningOut,
+    ReadingAccount,
+}
+
+impl Working {
+    pub fn waiting(self) -> &'static str {
+        match self {
+            Working::SigningIn => "Your browser has opened. This window is waiting for you to finish signing in there.",
+            Working::SigningOut => "Signing out...",
+            Working::ReadingAccount => "Reading your account details again...",
+        }
+    }
+}
+
+fn describe_device() -> Option<String> {
+    let components = alterion_shell::cloud::device::components().ok()?;
+    let fingerprint = components.fingerprint_hex();
+    let short: String = fingerprint.chars().take(8).collect();
+    Some(format!("{} ({short})", components.platform))
+}
+
+pub const ACCOUNT_RECHECK: std::time::Duration = std::time::Duration::from_secs(20);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecentEntry {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Text being typed into: which shape, the caret and the other end of the
+/// selection, as positions in the body's plain text (see `typing`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextEdit {
+    pub shape: u32,
+    pub caret: usize,
+    pub anchor: usize,
+    /// A look picked with nothing selected, for the next thing typed.
+    pub look: Option<RunProps>,
+    /// Where the caret wants to be across lines, for Up and Down.
+    pub goal_x: Option<f64>,
+}
+
+impl TextEdit {
+    pub fn range(&self) -> (usize, usize) {
+        (self.caret.min(self.anchor), self.caret.max(self.anchor))
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.caret != self.anchor
+    }
+}
+
+/// What Copy or Cut last took: shapes, with the picture parts they point at
+/// so a paste on another slide can point at them too.
+#[derive(Debug, Clone)]
+pub struct Clip {
+    pub shapes: Vec<Shape>,
+    /// Relationship id on the slide copied from, and the part it named.
+    pub pictures: Vec<(String, String)>,
+    /// The text put on the system clipboard with it, so a paste can tell
+    /// whether the clipboard still holds this copy.
+    pub text: String,
+}
+
+/// A running slide show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Show {
+    pub slide: usize,
+    /// B or full stop: a black screen.
+    pub black: bool,
+    /// When the slide came up, for its transition and its timing.
+    pub since: std::time::Instant,
+    /// The slide before, for the transition to come from.
+    pub from: Option<usize>,
+    /// The slide the show was started from, to go back to after.
+    pub editing_slide: usize,
+}
+
+/// The find bar's state, kept between searches.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FindState {
+    pub needle: String,
+    pub replacement: String,
+    pub match_case: bool,
+    pub whole_words: bool,
+    pub last: Option<edit::Found>,
+    pub message: Option<String>,
+}
+
+/// One slide's worth of EMU.
+pub const EMU_PER_PT: f64 = 12_700.0;
+
+pub struct AppState {
+    // ---- the presentation ------------------------------------------------
+    pub pres: Presentation,
+    history: History<Presentation>,
+    /// Changed on every edit, so views can cache what they draw.
+    pub generation: u64,
+    saved_generation: u64,
+    pub path: Option<PathBuf>,
+    /// Template, show or presentation: what Save writes it back as.
+    pub kind: DeckKind,
+    pub slide: usize,
+    pub selected: Vec<u32>,
+    pub editing: Option<TextEdit>,
+    pub clip: Option<Clip>,
+    /// Zoom in percent, or `None` to fit the slide to the window.
+    pub zoom: Option<u16>,
+    /// The zoom fitting worked out last time it was drawn, so stepping from
+    /// fit starts where the eye is.
+    pub fitted_zoom: u16,
+    pub view: View,
+    pub show: Option<Show>,
+    pub show_notes: bool,
+    pub find: FindState,
+    pub status: String,
+    /// What Print and Export to PDF put on the page.
+    pub print_setup: adk_render::pdf::Setup,
+    /// The slides box on the Print page, as typed.
+    pub print_range: String,
+    /// The slide whose notes are being typed, so a run of typing is one
+    /// undo step.
+    notes_session: Option<usize>,
+
+    // ---- the window around it ------------------------------------------
+    pub after_save: Option<PendingAction>,
+    pub quit_requested: bool,
+    pub tab: RibbonTab,
+    pub backstage: Option<BackstagePage>,
+    pub dialog: Option<Dialog>,
+    pub context_menu: Option<ContextMenu>,
+    pub backstage_message: Option<String>,
+    pub ribbon_collapsed: bool,
+    pub options_page: OptionsPage,
+    pub splash: bool,
+    pub recent: Vec<RecentEntry>,
+    pub greetings: Vec<alterion_shell::welcome::Greeting>,
+
+    // ---- preferences -----------------------------------------------------
+    pub user_name: String,
+    pub user_initials: String,
+    pub company: String,
+    pub theme: alterion_shell::theme::ThemeChoice,
+    pub keys: crate::keymap::Keymap,
+    pub idp_issuer: String,
+    pub idp_client_id: String,
+    pub idp_account_url: String,
+    pub sign_in: bool,
+    pub licence_acknowledged: String,
+    pub licence_acknowledged_at: String,
+    pub last_version: String,
+    pub patch_notes: bool,
+    pub support_page: bool,
+    pub update_check: bool,
+    pub skip_version: String,
+    pub recent_fonts: Vec<String>,
+
+    // ---- updates ---------------------------------------------------------
+    pub update_found: Option<alterion_shell::updates::Found>,
+    pub update_message: Option<String>,
+    pub updating: bool,
+    pub update_ready: Option<alterion_shell::updates::Installed>,
+
+    // ---- the account -----------------------------------------------------
+    pub session: Option<alterion_shell::cloud::Session>,
+    pub account: Option<alterion_shell::cloud::Account>,
+    pub device: Option<String>,
+    pub working: Option<Working>,
+    pub cloud_message: Option<String>,
+    pub account_page_opened: bool,
+    pub account_checked_at: Option<std::time::Instant>,
+}
+
+/// What an unsaved, unnamed presentation is called, as PowerPoint calls its
+/// first one.
+pub const UNTITLED: &str = "Presentation1";
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            pres: adk_core::templates::blank(&BUILT_IN[0]),
+            history: History::new(100),
+            generation: 0,
+            saved_generation: 0,
+            path: None,
+            kind: DeckKind::Presentation,
+            slide: 0,
+            selected: Vec::new(),
+            editing: None,
+            clip: None,
+            zoom: None,
+            fitted_zoom: 100,
+            view: View::Normal,
+            show: None,
+            show_notes: true,
+            find: FindState::default(),
+            status: "Ready".into(),
+            notes_session: None,
+            print_setup: adk_render::pdf::Setup::default(),
+            print_range: String::new(),
+            after_save: None,
+            quit_requested: false,
+            tab: RibbonTab::Home,
+            backstage: Some(BackstagePage::Home),
+            dialog: None,
+            context_menu: None,
+            backstage_message: None,
+            ribbon_collapsed: false,
+            options_page: OptionsPage::General,
+            splash: true,
+            recent: load_recent(),
+            greetings: Vec::new(),
+            user_name: String::new(),
+            user_initials: String::new(),
+            company: String::new(),
+            theme: alterion_shell::theme::ThemeChoice::default(),
+            keys: crate::keymap::Keymap::default(),
+            idp_issuer: String::new(),
+            idp_client_id: String::new(),
+            idp_account_url: String::new(),
+            sign_in: false,
+            licence_acknowledged: String::new(),
+            licence_acknowledged_at: String::new(),
+            last_version: String::new(),
+            patch_notes: true,
+            support_page: true,
+            update_check: true,
+            skip_version: String::new(),
+            recent_fonts: Vec::new(),
+            update_found: None,
+            update_message: None,
+            updating: false,
+            update_ready: None,
+            session: None,
+            account: None,
+            device: None,
+            working: None,
+            cloud_message: None,
+            account_page_opened: false,
+            account_checked_at: None,
+        }
+    }
+
+    // ---- the presentation as a file -------------------------------------------
+
+    pub fn dirty(&self) -> bool {
+        self.generation != self.saved_generation
+    }
+
+    pub fn title(&self) -> String {
+        format!("{}{}", self.name(), if self.dirty() { "*" } else { "" })
+    }
+
+    pub fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| UNTITLED.to_string())
+    }
+
+    fn replace_deck(&mut self, pres: Presentation, path: Option<PathBuf>, kind: DeckKind) {
+        self.pres = pres;
+        self.history.clear();
+        self.generation += 1;
+        self.saved_generation = self.generation;
+        self.path = path;
+        self.kind = kind;
+        self.slide = 0;
+        self.selected.clear();
+        self.editing = None;
+        self.backstage = None;
+        self.dialog = None;
+        self.context_menu = None;
+        self.find = FindState::default();
+        self.view = View::Normal;
+    }
+
+    /// Start a new presentation in a built-in theme.
+    pub fn new_deck(&mut self, theme: usize) {
+        let spec = BUILT_IN.get(theme).unwrap_or(&BUILT_IN[0]);
+        self.replace_deck(adk_core::templates::blank(spec), None, DeckKind::Presentation);
+        self.note(format!("New presentation in the {} theme", spec.name));
+    }
+
+    /// Open a presentation. A template opens as a new, untitled presentation
+    /// built on it, as PowerPoint does.
+    pub fn open_deck(&mut self, path: PathBuf) {
+        let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_deck(&path, &bytes));
+        match read {
+            Ok(pres) => {
+                self.push_recent(&path);
+                let kind = DeckKind::from_path(&path).unwrap_or(DeckKind::Presentation);
+                if kind == DeckKind::Template {
+                    self.replace_deck(pres, None, DeckKind::Presentation);
+                    self.generation += 1;
+                    self.note(format!("New presentation from the template {}", path.display()));
+                } else {
+                    self.replace_deck(pres, Some(path), kind);
+                    self.note("Ready");
+                }
+            }
+            Err(why) => {
+                self.status = format!("Could not open {}: {why}", path.display());
+                self.backstage_message = Some(self.status.clone());
+            }
+        }
+    }
+
+    /// Write the presentation. A name with no ending, or one nothing here
+    /// writes, becomes `.pptx`.
+    pub fn save_deck(&mut self, path: PathBuf) {
+        self.commit_typing();
+        let kind = DeckKind::from_path(&path);
+        let (path, kind) = match kind {
+            Some(kind) => (path, kind),
+            None => (path.with_extension("pptx"), DeckKind::Presentation),
+        };
+        let written = adk_core::pptx::write(&self.pres, kind)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+        match written {
+            Ok(()) => {
+                self.status = format!("Saved to {}", path.display());
+                self.backstage_message = Some(format!("Saved {}", path.display()));
+                self.saved_generation = self.generation;
+                self.push_recent(&path);
+                self.path = Some(path);
+                self.kind = kind;
+                crate::recovery::discard();
+                self.backstage = None;
+                if let Some(action) = self.after_save.take() {
+                    self.carry_out(action);
+                }
+            }
+            Err(why) => {
+                self.status = format!("Could not save: {why}");
+                self.backstage_message = Some(self.status.clone());
+                self.after_save = None;
+            }
+        }
+    }
+
+    /// Save to the file the presentation came from. False when there is none
+    /// yet, so the caller opens Save As.
+    pub fn save(&mut self) -> bool {
+        let Some(path) = self.path.clone() else {
+            return false;
+        };
+        self.save_deck(path);
+        true
+    }
+
+    pub fn snapshot(&self) {
+        if self.dirty() {
+            crate::recovery::write(&self.pres, self.path.as_deref());
+        }
+    }
+
+    pub fn recover(&mut self, found: crate::recovery::Recovered) {
+        let read = std::fs::read(&found.snapshot).map_err(|e| e.to_string()).and_then(|b| read_deck(&found.snapshot, &b));
+        match read {
+            Ok(pres) => {
+                self.replace_deck(pres, found.origin.clone(), DeckKind::Presentation);
+                self.generation += 1;
+                self.status = match &found.origin {
+                    Some(path) => format!("Recovered unsaved changes to {}. Save to keep them.", path.display()),
+                    None => "Recovered an unsaved presentation. Save to keep it.".into(),
+                };
+            }
+            Err(error) => self.dialog = Some(Dialog::Message { title: "Could not recover".into(), body: error }),
+        }
+        crate::recovery::clear(&found.snapshot);
+    }
+
+    pub fn guard(&mut self, action: PendingAction) {
+        self.commit_typing();
+        if self.dirty() {
+            self.dialog = Some(Dialog::UnsavedChanges(action));
+        } else {
+            self.carry_out(action);
+        }
+    }
+
+    pub fn carry_out(&mut self, action: PendingAction) {
+        self.dialog = None;
+        match action {
+            PendingAction::Quit => {
+                crate::recovery::discard();
+                self.quit_requested = true;
+            }
+            PendingAction::Close => {
+                self.new_deck(0);
+                self.note("Closed the presentation");
+            }
+            PendingAction::New(theme) => self.new_deck(theme),
+            PendingAction::Open(path) => self.open_deck(path),
+        }
+    }
+
+    pub fn save_then(&mut self, action: PendingAction) {
+        if self.save() {
+            self.carry_out(action);
+            return;
+        }
+        self.after_save = Some(action);
+        self.dialog = None;
+        self.backstage = Some(BackstagePage::SaveAs);
+    }
+
+    fn push_recent(&mut self, path: &Path) {
+        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| UNTITLED.into());
+        self.recent.retain(|entry| entry.path != path);
+        self.recent.insert(0, RecentEntry { name, path: path.to_path_buf() });
+        self.recent.truncate(12);
+        save_recent(&self.recent);
+    }
+
+    pub fn note(&mut self, message: impl Into<String>) {
+        self.status = message.into();
+    }
+
+    // ---- changes and undo -------------------------------------------------------
+
+    /// Make one undoable change to the deck.
+    pub fn change(&mut self, label: &str, f: impl FnOnce(&mut Presentation)) {
+        let before = self.pres.clone();
+        f(&mut self.pres);
+        self.history.record(label, before);
+        self.generation += 1;
+        self.notes_session = None;
+        self.keep_in_range();
+    }
+
+    /// Record the deck as it is, before a run of changes that will be
+    /// undone as one: a drag, a typing session.
+    pub fn begin(&mut self, label: &str) {
+        self.history.record(label, self.pres.clone());
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    pub fn undo_label(&self) -> Option<String> {
+        self.history.undo_label().map(str::to_string)
+    }
+
+    pub fn undo(&mut self) {
+        self.editing = None;
+        if let Some(label) = self.undo_label()
+            && let Some(before) = self.history.undo(self.pres.clone())
+        {
+            self.pres = before;
+            self.generation += 1;
+            self.keep_in_range();
+            self.note(format!("Undid {label}"));
+        }
+    }
+
+    pub fn redo(&mut self) {
+        self.editing = None;
+        if let Some(after) = self.history.redo(self.pres.clone()) {
+            self.pres = after;
+            self.generation += 1;
+            self.keep_in_range();
+            self.note("Redone");
+        }
+    }
+
+    /// After anything that can remove slides or shapes: the slide index and
+    /// the selection still point at something.
+    fn keep_in_range(&mut self) {
+        let count = self.pres.slides.len();
+        if self.slide >= count {
+            self.slide = count.saturating_sub(1);
+        }
+        let ids: Vec<u32> = self.current().map(|s| s.tree.iter().filter_map(Shape::id).collect()).unwrap_or_default();
+        self.selected.retain(|id| ids.contains(id));
+        if let Some(e) = &self.editing
+            && !ids.contains(&e.shape)
+        {
+            self.editing = None;
+        }
+    }
+
+    // ---- slides -------------------------------------------------------------------
+
+    pub fn current(&self) -> Option<&adk_core::Slide> {
+        self.pres.slide(self.slide)
+    }
+
+    pub fn go_to_slide(&mut self, index: usize) {
+        self.commit_typing();
+        self.notes_session = None;
+        if index < self.pres.slides.len() {
+            self.slide = index;
+            self.selected.clear();
+            self.editing = None;
+        }
+    }
+
+    pub fn step_slide(&mut self, by: i32) {
+        let to = (self.slide as i64 + i64::from(by)).clamp(0, self.pres.slides.len() as i64 - 1) as usize;
+        self.go_to_slide(to);
+    }
+
+    /// The layouts a new slide can take, with their names.
+    pub fn layouts(&self) -> Vec<(adk_core::LayoutRef, String)> {
+        self.pres.layouts()
+    }
+
+    /// A new slide after the current one: on `layout`, or on the layout the
+    /// current one uses (Title and Content after a title slide, as PowerPoint
+    /// does).
+    pub fn new_slide(&mut self, layout: Option<adk_core::LayoutRef>) {
+        self.commit_typing();
+        let layouts = self.layouts();
+        let layout = layout.or_else(|| {
+            let current = self.current()?.layout;
+            let name = layouts.iter().find(|(l, _)| *l == current).map(|(_, n)| n.clone()).unwrap_or_default();
+            if name.to_lowercase().contains("title slide") {
+                layouts.iter().find(|(_, n)| n.to_lowercase().contains("content")).map(|(l, _)| *l).or(Some(current))
+            } else {
+                Some(current)
+            }
+        });
+        let Some(layout) = layout.or_else(|| layouts.first().map(|(l, _)| *l)) else { return };
+        let after = self.slide;
+        let mut made = None;
+        self.change("New Slide", |p| made = p.add_slide(layout, Some(after)).ok());
+        if let Some(index) = made {
+            self.go_to_slide(index);
+            self.note(format!("Slide {} added", index + 1));
+        }
+    }
+
+    pub fn duplicate_slide(&mut self, index: usize) {
+        let mut made = None;
+        self.change("Duplicate Slide", |p| made = p.duplicate_slide(index).ok());
+        if let Some(i) = made {
+            self.go_to_slide(i);
+        }
+    }
+
+    pub fn delete_slide(&mut self, index: usize) {
+        if self.pres.slides.len() <= 1 {
+            self.note("A presentation keeps at least one slide");
+            return;
+        }
+        self.change("Delete Slide", |p| {
+            let _ = p.delete_slide(index);
+        });
+        self.go_to_slide(index.min(self.pres.slides.len() - 1));
+    }
+
+    pub fn move_slide(&mut self, from: usize, to: usize) {
+        if from == to || to >= self.pres.slides.len() {
+            return;
+        }
+        self.change("Move Slide", |p| {
+            let _ = p.move_slide(from, to);
+        });
+        self.go_to_slide(to);
+    }
+
+    pub fn toggle_hidden(&mut self, index: usize) {
+        self.change("Hide Slide", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                s.hidden = !s.hidden;
+            }
+        });
+    }
+
+    /// Put the current slide on another layout. Placeholders the slide has
+    /// keep their text and find the new layout's place by type.
+    pub fn set_layout(&mut self, layout: adk_core::LayoutRef) {
+        let index = self.slide;
+        self.change("Layout", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                s.layout = layout;
+                // A position of their own would pin them where the old
+                // layout had them.
+                for shape in &mut s.tree {
+                    if shape.placeholder().is_some()
+                        && let Some(x) = shape.xfrm_mut()
+                    {
+                        *x = None;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Notes typed in the notes pane: one undo step per run of typing on
+    /// a slide.
+    pub fn set_notes_live(&mut self, text: &str) {
+        if self.current().map(|s| s.notes_text()).as_deref() == Some(text) {
+            return;
+        }
+        if self.notes_session != Some(self.slide) {
+            self.begin("Notes");
+            self.notes_session = Some(self.slide);
+        }
+        let index = self.slide;
+        let _ = self.pres.set_notes(index, text);
+        self.generation += 1;
+    }
+
+    pub fn set_background(&mut self, colour: Option<u32>, all: bool) {
+        let targets: Vec<usize> = if all { (0..self.pres.slides.len()).collect() } else { vec![self.slide] };
+        self.change("Format Background", |p| {
+            for i in targets {
+                if let Some(s) = p.slide_mut(i) {
+                    s.background = colour.map(|c| adk_core::master::Background::Fill(Fill::Solid(Colour::srgb(c))));
+                }
+            }
+        });
+    }
+
+    // ---- design ---------------------------------------------------------------
+
+    pub fn apply_theme(&mut self, index: usize) {
+        let Some(spec) = BUILT_IN.get(index) else { return };
+        self.change("Theme", |p| {
+            for i in 0..p.themes.len() {
+                edit::apply_theme(p, i, spec);
+            }
+        });
+        self.note(format!("The {} theme is applied", spec.name));
+    }
+
+    pub fn theme_name(&self) -> String {
+        self.pres.themes.first().map(|t| t.name.clone()).unwrap_or_default()
+    }
+
+    pub fn set_slide_size(&mut self, cx: i64, cy: i64) {
+        self.change("Slide Size", |p| edit::set_slide_size(p, cx, cy));
+    }
+
+    // ---- transitions ---------------------------------------------------------------
+
+    pub fn transition(&self) -> Option<&Transition> {
+        self.current().and_then(|s| s.transition.as_ref())
+    }
+
+    /// Change the current slide's transition, starting from what it has.
+    pub fn set_transition(&mut self, f: impl Fn(&mut Option<Transition>)) {
+        let index = self.slide;
+        self.change("Transition", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                f(&mut s.transition);
+            }
+        });
+    }
+
+    pub fn transition_to_all(&mut self) {
+        let t = self.transition().cloned();
+        self.change("Apply To All", |p| {
+            for i in 0..p.slides.len() {
+                if let Some(s) = p.slide_mut(i) {
+                    s.transition = t.clone();
+                }
+            }
+        });
+        self.note("Every slide has this transition");
+    }
+
+    // ---- selection -----------------------------------------------------------------
+
+    pub fn select(&mut self, id: u32, add: bool) {
+        self.commit_typing();
+        if add {
+            if let Some(at) = self.selected.iter().position(|s| *s == id) {
+                self.selected.remove(at);
+            } else {
+                self.selected.push(id);
+            }
+        } else {
+            self.selected = vec![id];
+        }
+    }
+
+    pub fn deselect(&mut self) {
+        self.commit_typing();
+        self.selected.clear();
+    }
+
+    pub fn select_all(&mut self) {
+        if let Some(e) = self.editing.as_mut() {
+            let len = self.pres.slide(self.slide).and_then(|s| s.shape(e.shape)).and_then(Shape::text).map(typing::len).unwrap_or(0);
+            e.anchor = 0;
+            e.caret = len;
+            return;
+        }
+        self.selected = self.current().map(|s| s.tree.iter().filter_map(Shape::id).collect()).unwrap_or_default();
+    }
+
+    pub fn selected_shapes(&self) -> Vec<&Shape> {
+        let Some(slide) = self.current() else { return Vec::new() };
+        self.selected.iter().filter_map(|id| slide.shape(*id)).collect()
+    }
+
+    /// Change every selected shape, as one step.
+    pub fn change_selected(&mut self, label: &str, f: impl Fn(&mut Shape)) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let (index, ids) = (self.slide, self.selected.clone());
+        self.change(label, |p| {
+            if let Some(s) = p.slide_mut(index) {
+                for id in &ids {
+                    if let Some(shape) = s.shape_mut(*id) {
+                        f(shape);
+                    }
+                }
+            }
+        });
+    }
+
+    // ---- inserting ---------------------------------------------------------------
+
+    /// A box in the middle of the slide, `w` by `h` EMU.
+    fn centred(&self, w: i64, h: i64) -> Xfrm {
+        let (sw, sh) = (self.pres.slide_size.cx.0, self.pres.slide_size.cy.0);
+        Xfrm::new((sw - w) / 2, (sh - h) / 2, w, h)
+    }
+
+    fn insert(&mut self, label: &str, make: impl FnOnce(u32) -> Shape) -> Option<u32> {
+        self.commit_typing();
+        let index = self.slide;
+        let id = self.current()?.next_shape_id();
+        let shape = make(id);
+        self.change(label, |p| {
+            if let Some(s) = p.slide_mut(index) {
+                s.tree.push(shape);
+            }
+        });
+        self.selected = vec![id];
+        Some(id)
+    }
+
+    pub fn insert_shape(&mut self, preset: &str, label: &str) {
+        let xfrm = self.centred(2_286_000, 1_371_600);
+        let preset = preset.to_string();
+        let name = label.to_string();
+        self.insert("Insert Shape", move |id| new_preset(id, &preset, &name, xfrm));
+    }
+
+    pub fn insert_text_box(&mut self) {
+        let xfrm = self.centred(3_657_600, 457_200);
+        if let Some(id) = self.insert("Insert Text Box", |id| new_text_box(id, xfrm)) {
+            self.start_typing(id, None);
+        }
+    }
+
+    pub fn insert_table(&mut self, rows: usize, cols: usize) {
+        let w = (self.pres.slide_size.cx.0 as f64 * 0.8) as i64;
+        let xfrm = self.centred(w, 370_840 * rows as i64);
+        self.insert("Insert Table", |id| edit::new_table(id, rows, cols, xfrm));
+    }
+
+    /// Insert a picture from a file, at its own proportions and no larger
+    /// than most of the slide.
+    pub fn insert_picture(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                self.dialog = Some(Dialog::Message { title: "Could not insert the picture".into(), body: why.to_string() });
+                return;
+            }
+        };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        self.insert_picture_bytes(bytes, &ext, &path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    }
+
+    pub fn insert_picture_bytes(&mut self, bytes: Vec<u8>, ext: &str, name: &str) {
+        self.commit_typing();
+        let Some((pw, ph)) = edit::image_size(&bytes) else {
+            self.dialog = Some(Dialog::Message {
+                title: "Not a picture this can read".into(),
+                body: "Pictures can be PNG, JPEG or GIF files.".into(),
+            });
+            return;
+        };
+        let (sw, sh) = (self.pres.slide_size.cx.0 as f64, self.pres.slide_size.cy.0 as f64);
+        // At 96 pixels to the inch, shrunk to fit three quarters of the slide.
+        let (mut w, mut h) = (f64::from(pw) * 9525.0, f64::from(ph) * 9525.0);
+        let fit = (sw * 0.75 / w).min(sh * 0.75 / h).min(1.0);
+        w *= fit;
+        h *= fit;
+        let xfrm = self.centred(w as i64, h as i64);
+        let index = self.slide;
+        let mut made = None;
+        let (bytes, ext, name) = (bytes, ext.to_string(), name.to_string());
+        self.change("Insert Picture", |p| made = edit::add_picture(p, index, bytes, &ext, xfrm, &name));
+        if let Some(id) = made {
+            self.selected = vec![id];
+        }
+    }
+
+    // ---- shapes ---------------------------------------------------------------------
+
+    pub fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let (index, ids) = (self.slide, std::mem::take(&mut self.selected));
+        self.editing = None;
+        self.change("Delete", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                s.tree.retain(|shape| !shape.id().is_some_and(|id| ids.contains(&id)));
+            }
+        });
+    }
+
+    /// Move the selection by `dx`, `dy` EMU.
+    pub fn nudge(&mut self, dx: i64, dy: i64) {
+        self.change_selected("Move", |shape| {
+            if let Some(Some(x)) = shape.xfrm_mut() {
+                x.off.x.0 += dx;
+                x.off.y.0 += dy;
+            }
+        });
+    }
+
+    /// Set a shape's box while it is being dragged. The step was recorded
+    /// when the drag began.
+    pub fn set_xfrm_live(&mut self, id: u32, xfrm: Xfrm) {
+        let index = self.slide;
+        if let Some(shape) = self.pres.slide_mut(index).and_then(|s| s.shape_mut(id))
+            && let Some(x) = shape.xfrm_mut()
+        {
+            *x = Some(xfrm);
+            self.generation += 1;
+        }
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        self.copy_selected();
+        self.paste_shapes(457_200 / 2);
+    }
+
+    pub fn reorder(&mut self, order: Order) {
+        let (index, ids) = (self.slide, self.selected.clone());
+        self.change("Arrange", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                let ids: Vec<u32> = if matches!(order, Order::Front | Order::Forward) { ids.clone() } else { ids.iter().rev().copied().collect() };
+                for id in ids {
+                    edit::reorder(&mut s.tree, id, order);
+                }
+            }
+        });
+    }
+
+    /// Line the selection up: with one shape, against the slide; with more,
+    /// against the box around them all.
+    pub fn align(&mut self, how: AlignTo) {
+        let boxes: Vec<Xfrm> = self.selected_shapes().iter().filter_map(|s| s.xfrm().copied()).collect();
+        if boxes.is_empty() {
+            return;
+        }
+        let (l, t, r, b) = if boxes.len() == 1 {
+            (0, 0, self.pres.slide_size.cx.0, self.pres.slide_size.cy.0)
+        } else {
+            (
+                boxes.iter().map(|x| x.off.x.0).min().unwrap_or(0),
+                boxes.iter().map(|x| x.off.y.0).min().unwrap_or(0),
+                boxes.iter().map(|x| x.off.x.0 + x.ext.cx.0).max().unwrap_or(0),
+                boxes.iter().map(|x| x.off.y.0 + x.ext.cy.0).max().unwrap_or(0),
+            )
+        };
+        self.change_selected("Align", |shape| {
+            if let Some(Some(x)) = shape.xfrm_mut() {
+                match how {
+                    AlignTo::Left => x.off.x.0 = l,
+                    AlignTo::Centre => x.off.x.0 = (l + r - x.ext.cx.0) / 2,
+                    AlignTo::Right => x.off.x.0 = r - x.ext.cx.0,
+                    AlignTo::Top => x.off.y.0 = t,
+                    AlignTo::Middle => x.off.y.0 = (t + b - x.ext.cy.0) / 2,
+                    AlignTo::Bottom => x.off.y.0 = b - x.ext.cy.0,
+                }
+            }
+        });
+    }
+
+    /// Space three or more shapes evenly, across or down.
+    pub fn distribute(&mut self, across: bool) {
+        let mut items: Vec<(u32, Xfrm)> =
+            self.selected.iter().filter_map(|id| self.current()?.shape(*id)?.xfrm().map(|x| (*id, *x))).collect();
+        if items.len() < 3 {
+            self.note("Select three or more shapes to distribute");
+            return;
+        }
+        let key = |x: &Xfrm| if across { x.off.x.0 } else { x.off.y.0 };
+        let size = |x: &Xfrm| if across { x.ext.cx.0 } else { x.ext.cy.0 };
+        items.sort_by_key(|(_, x)| key(x));
+        let first = key(&items[0].1);
+        let last = items.last().map(|(_, x)| key(x) + size(x)).unwrap_or(first);
+        let total: i64 = items.iter().map(|(_, x)| size(x)).sum();
+        let gap = (last - first - total) / (items.len() as i64 - 1);
+        let mut at = first;
+        let mut targets = Vec::new();
+        for (id, x) in &items {
+            targets.push((*id, at));
+            at += size(x) + gap;
+        }
+        let index = self.slide;
+        self.change("Distribute", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                for (id, at) in &targets {
+                    if let Some(Some(x)) = s.shape_mut(*id).and_then(Shape::xfrm_mut) {
+                        if across {
+                            x.off.x.0 = *at;
+                        } else {
+                            x.off.y.0 = *at;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn rotate(&mut self, degrees: i32) {
+        self.change_selected("Rotate", |shape| {
+            if let Some(Some(x)) = shape.xfrm_mut() {
+                x.rot.0 = (x.rot.0 + degrees * 60_000).rem_euclid(21_600_000);
+            }
+        });
+    }
+
+    pub fn flip(&mut self, horizontal: bool) {
+        self.change_selected("Flip", |shape| {
+            if let Some(Some(x)) = shape.xfrm_mut() {
+                if horizontal {
+                    x.flip_h = !x.flip_h;
+                } else {
+                    x.flip_v = !x.flip_v;
+                }
+            }
+        });
+    }
+
+    pub fn group(&mut self) {
+        if self.selected.len() < 2 {
+            self.note("Select two or more shapes to group");
+            return;
+        }
+        let (index, ids) = (self.slide, self.selected.clone());
+        let next = self.current().map(|s| s.next_shape_id()).unwrap_or(2);
+        let mut made = None;
+        self.change("Group", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                made = edit::group(&mut s.tree, &ids, next);
+            }
+        });
+        if let Some(id) = made {
+            self.selected = vec![id];
+        }
+    }
+
+    pub fn ungroup(&mut self) {
+        let groups: Vec<u32> =
+            self.selected_shapes().iter().filter(|s| matches!(s, Shape::Group(_))).filter_map(|s| s.id()).collect();
+        if groups.is_empty() {
+            return;
+        }
+        let index = self.slide;
+        let mut freed = Vec::new();
+        self.change("Ungroup", |p| {
+            if let Some(s) = p.slide_mut(index) {
+                for g in &groups {
+                    freed.extend(edit::ungroup(&mut s.tree, *g));
+                }
+            }
+        });
+        self.selected = freed;
+    }
+
+    pub fn set_fill(&mut self, colour: Option<u32>) {
+        self.change_selected("Shape Fill", |shape| {
+            let fill = Some(colour.map_or(Fill::None, |c| Fill::Solid(Colour::srgb(c))));
+            match shape {
+                Shape::Sp(sp) | Shape::Connector(sp) => sp.props.fill = fill,
+                Shape::Pic(pic) => pic.props.fill = fill,
+                _ => {}
+            }
+        });
+    }
+
+    pub fn set_outline(&mut self, colour: Option<u32>, width_pt: Option<f64>) {
+        self.change_selected("Shape Outline", |shape| {
+            let props = match shape {
+                Shape::Sp(sp) | Shape::Connector(sp) => &mut sp.props,
+                Shape::Pic(pic) => &mut pic.props,
+                _ => return,
+            };
+            let line = props.line.get_or_insert_with(Line::default);
+            line.xml = None;
+            line.fill = Some(colour.map_or(Fill::None, |c| Fill::Solid(Colour::srgb(c))));
+            if let Some(w) = width_pt {
+                line.width = Some(Emu((w * EMU_PER_PT) as i64));
+            } else if colour.is_some() && line.width.is_none() {
+                line.width = Some(Emu(12_700));
+            }
+        });
+    }
+
+    pub fn set_outline_width(&mut self, width_pt: f64) {
+        self.change_selected("Shape Outline", |shape| {
+            let props = match shape {
+                Shape::Sp(sp) | Shape::Connector(sp) => &mut sp.props,
+                Shape::Pic(pic) => &mut pic.props,
+                _ => return,
+            };
+            let line = props.line.get_or_insert_with(Line::default);
+            line.width = Some(Emu((width_pt * EMU_PER_PT) as i64));
+        });
+    }
+
+    /// Change the selected shapes' preset, as Edit Shape does.
+    pub fn change_geometry(&mut self, preset: &str) {
+        let preset = preset.to_string();
+        self.change_selected("Change Shape", |shape| {
+            if let Shape::Sp(sp) = shape {
+                sp.props.geometry = Some(Geometry::preset(&preset));
+            }
+        });
+    }
+
+    pub fn set_alt_text(&mut self, text: &str) {
+        let text = text.to_string();
+        self.change_selected("Alt Text", |shape| {
+            if let Some(nv) = shape.nv_mut() {
+                nv.descr = (!text.is_empty()).then(|| text.clone());
+            }
+        });
+    }
+
+    // ---- text ---------------------------------------------------------------------
+
+    /// Start typing into a shape: the caret at `at`, or after the text.
+    pub fn start_typing(&mut self, id: u32, at: Option<usize>) {
+        let index = self.slide;
+        let Some(shape) = self.pres.slide(index).and_then(|s| s.shape(id)) else { return };
+        if !matches!(shape, Shape::Sp(_)) {
+            return;
+        }
+        let len = shape.text().map(typing::len).unwrap_or(0);
+        let at = at.unwrap_or(len).min(len);
+        self.begin("Typing");
+        self.selected = vec![id];
+        self.editing = Some(TextEdit { shape: id, caret: at, anchor: at, look: None, goal_x: None });
+    }
+
+    /// Stop typing. An empty text box goes, as in PowerPoint.
+    pub fn commit_typing(&mut self) {
+        let Some(e) = self.editing.take() else { return };
+        let index = self.slide;
+        let empty_box = self
+            .pres
+            .slide(index)
+            .and_then(|s| s.shape(e.shape))
+            .is_some_and(|s| s.nv().is_some_and(|nv| nv.text_box) && s.text().is_none_or(TextBody::is_blank));
+        if empty_box && let Some(s) = self.pres.slide_mut(index) {
+            s.tree.retain(|shape| shape.id() != Some(e.shape));
+            self.selected.retain(|id| *id != e.shape);
+            self.generation += 1;
+        }
+    }
+
+    /// The body being typed into.
+    fn typing_body(&mut self) -> Option<(&mut TextBody, &mut TextEdit)> {
+        let e = self.editing.as_mut()?;
+        let shape = self.pres.slide_mut(self.slide)?.shape_mut(e.shape)?;
+        Some((shape.text_or_new()?, e))
+    }
+
+    /// Type text at the caret, over the selection.
+    pub fn type_text(&mut self, text: &str) {
+        let Some((body, e)) = self.typing_body() else { return };
+        let (a, b) = e.range();
+        typing::delete(body, a, b);
+        let look = e.look.take();
+        e.caret = typing::insert_styled(body, a, text, look.as_ref());
+        e.anchor = e.caret;
+        e.goal_x = None;
+        self.generation += 1;
+        self.grow_to_fit();
+    }
+
+    /// Backspace or Delete: the selection, or one character (a word with
+    /// Ctrl) before or after the caret.
+    pub fn delete_text(&mut self, forward: bool, word: bool) {
+        let Some((body, e)) = self.typing_body() else { return };
+        let (a, b) = if e.has_selection() {
+            e.range()
+        } else if forward {
+            let len = typing::len(body);
+            let to = if word { typing::word_right(body, e.caret) } else { (e.caret + 1).min(len) };
+            (e.caret, to)
+        } else {
+            let from = if word { typing::word_left(body, e.caret) } else { e.caret.saturating_sub(1) };
+            (from, e.caret)
+        };
+        if a == b {
+            return;
+        }
+        typing::delete(body, a, b);
+        e.caret = a;
+        e.anchor = a;
+        e.goal_x = None;
+        self.generation += 1;
+        self.grow_to_fit();
+    }
+
+    /// Move the caret, extending the selection with Shift.
+    pub fn move_caret(&mut self, to: usize, extend: bool) {
+        let Some((body, e)) = self.typing_body() else { return };
+        let to = to.min(typing::len(body));
+        e.caret = to;
+        if !extend {
+            e.anchor = to;
+        }
+        e.look = None;
+    }
+
+    /// The selected text, or `None` with nothing selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let e = self.editing.as_ref()?;
+        if !e.has_selection() {
+            return None;
+        }
+        let body = self.current()?.shape(e.shape)?.text()?;
+        let (a, b) = e.range();
+        Some(typing::slice(body, a, b).replace('\u{b}', "\n"))
+    }
+
+    /// A text box with Resize Shape to Fit Text grows and shrinks to its
+    /// text's height.
+    fn grow_to_fit(&mut self) {
+        let Some(e) = &self.editing else { return };
+        let id = e.shape;
+        let index = self.slide;
+        let resize = self
+            .current()
+            .and_then(|s| s.shape(id))
+            .and_then(Shape::text)
+            .is_some_and(|b| matches!(b.body.autofit, Some(adk_core::text::Autofit::Resize)));
+        if !resize {
+            return;
+        }
+        let Some((laid, _, _)) = adk_render::svg::shape_text(&self.pres, index, id) else { return };
+        let insets = self
+            .current()
+            .and_then(|s| s.shape(id))
+            .and_then(Shape::text)
+            .map(|b| b.body.insets[1].map_or(45_720, |e| e.0) + b.body.insets[3].map_or(45_720, |e| e.0))
+            .unwrap_or(91_440);
+        let height = laid.height as i64 + insets;
+        if let Some(Some(x)) = self.pres.slide_mut(index).and_then(|s| s.shape_mut(id)).and_then(Shape::xfrm_mut) {
+            x.ext.cy.0 = height.max(1);
+        }
+    }
+
+    /// Change the look of text: the selection while typing (or the look of
+    /// what is typed next, with nothing selected), else every selected
+    /// shape's whole text.
+    pub fn restyle(&mut self, label: &str, change: impl Fn(&mut RunProps)) {
+        if let Some(e) = &self.editing {
+            if e.has_selection() {
+                let (a, b) = e.range();
+                if let Some((body, _)) = self.typing_body() {
+                    typing::restyle(body, a, b, &change);
+                    self.generation += 1;
+                }
+            } else {
+                let at = e.caret;
+                let base = self.current().and_then(|s| s.shape(e.shape)).and_then(Shape::text).map(|b| typing::props_at_position(b, at));
+                if let Some(e) = self.editing.as_mut() {
+                    let mut look = e.look.clone().or(base).unwrap_or_default();
+                    change(&mut look);
+                    e.look = Some(look);
+                }
+            }
+            return;
+        }
+        self.change_selected(label, |shape| {
+            if let Some(body) = shape.text_mut() {
+                body.restyle(&change);
+            }
+        });
+    }
+
+    /// Change paragraph properties: the paragraphs the caret or selection is
+    /// in while typing, else every paragraph of the selected shapes.
+    pub fn reparagraph(&mut self, label: &str, change: impl Fn(&mut adk_core::text::ParaProps)) {
+        if let Some(e) = self.editing.clone() {
+            if let Some((body, _)) = self.typing_body() {
+                for i in typing::paragraphs_of(body, e.caret, e.anchor) {
+                    if let Some(p) = body.paragraphs.get_mut(i) {
+                        change(&mut p.props);
+                    }
+                }
+                self.generation += 1;
+            }
+            return;
+        }
+        self.change_selected(label, |shape| {
+            if let Some(body) = shape.text_mut() {
+                body.reparagraph(&change);
+            }
+        });
+    }
+
+    /// The look of the text the ribbon reflects: at the caret while typing,
+    /// else the first selected shape's first run. Resolved through the
+    /// renderer, so inherited sizes and fonts show as they draw.
+    pub fn text_look(&self) -> TextLook {
+        let mut look = TextLook::default();
+        let Some(id) = self.editing.as_ref().map(|e| e.shape).or_else(|| self.selected.first().copied()) else {
+            return look;
+        };
+        if let Some((family, pt, bold, italic, underline)) = adk_render::svg::shape_font(&self.pres, self.slide, id) {
+            look = TextLook { family, points: pt, bold, italic, underline, ..look };
+        }
+        let Some(shape) = self.current().and_then(|s| s.shape(id)) else { return look };
+        let Some(body) = shape.text() else { return look };
+        let props = match &self.editing {
+            Some(e) => e.look.clone().unwrap_or_else(|| typing::props_at_position(body, e.caret.max(e.anchor.min(e.caret) + 1).min(e.caret.max(e.anchor)))),
+            None => body.paragraphs.first().map(|p| p.first_props()).unwrap_or_default(),
+        };
+        if let Some(b) = props.bold {
+            look.bold = b;
+        }
+        if let Some(i) = props.italic {
+            look.italic = i;
+        }
+        if let Some(u) = &props.underline {
+            look.underline = u != "none";
+        }
+        if let Some(s) = &props.strike {
+            look.strike = s != "noStrike";
+        }
+        if let Some(size) = props.size {
+            look.points = f64::from(size.0) / 100.0;
+        }
+        if let Some(face) = &props.latin
+            && !face.starts_with('+')
+        {
+            look.family = face.clone();
+        }
+        let para = match &self.editing {
+            Some(e) => body.paragraphs.get(typing::locate(body, e.caret).0),
+            None => body.paragraphs.first(),
+        };
+        if let Some(p) = para {
+            look.align = p.props.align;
+            look.bullet = p.props.bullet();
+        }
+        look
+    }
+
+    pub fn set_font(&mut self, family: &str) {
+        let family = family.to_string();
+        self.recent_fonts.retain(|f| *f != family);
+        self.recent_fonts.insert(0, family.clone());
+        self.recent_fonts.truncate(8);
+        self.restyle("Font", move |p| p.latin = Some(family.clone()));
+    }
+
+    pub fn set_size(&mut self, points: f64) {
+        let h = Hpt((points * 100.0).round() as i32);
+        self.restyle("Font Size", move |p| p.size = Some(h));
+    }
+
+    /// Grow or shrink through the size list, as Ctrl+] and Ctrl+[ do.
+    pub fn step_size(&mut self, up: bool) {
+        let now = self.text_look().points;
+        let sizes: Vec<f64> = crate::ribbon::FONT_SIZES.iter().filter_map(|s| s.parse().ok()).collect();
+        let next = if up {
+            sizes.iter().copied().find(|s| *s > now + 0.01).unwrap_or(now + 12.0)
+        } else {
+            sizes.iter().rev().copied().find(|s| *s < now - 0.01).unwrap_or((now - 1.0).max(1.0))
+        };
+        self.set_size(next);
+    }
+
+    pub fn toggle_bold(&mut self) {
+        let on = !self.text_look().bold;
+        self.restyle("Bold", move |p| p.bold = Some(on));
+    }
+
+    pub fn toggle_italic(&mut self) {
+        let on = !self.text_look().italic;
+        self.restyle("Italic", move |p| p.italic = Some(on));
+    }
+
+    pub fn toggle_underline(&mut self) {
+        let on = !self.text_look().underline;
+        self.restyle("Underline", move |p| p.underline = Some(if on { "sng" } else { "none" }.into()));
+    }
+
+    pub fn toggle_strike(&mut self) {
+        let on = !self.text_look().strike;
+        self.restyle("Strikethrough", move |p| p.strike = Some(if on { "sngStrike" } else { "noStrike" }.into()));
+    }
+
+    pub fn set_text_colour(&mut self, colour: Option<u32>) {
+        self.restyle("Font Colour", move |p| p.colour = colour.map(Colour::srgb));
+    }
+
+    pub fn clear_formatting(&mut self) {
+        self.restyle("Clear Formatting", |p| *p = RunProps { xml: p.xml.take().map(strip_look), ..RunProps::default() });
+    }
+
+    pub fn align_text(&mut self, how: Align) {
+        self.reparagraph("Align", move |p| p.align = Some(how));
+    }
+
+    pub fn set_bullets(&mut self, bullet: BulletChoice) {
+        self.reparagraph("Bullets", move |p| p.set_bullet(&bullet));
+    }
+
+    pub fn step_level(&mut self, by: i8) {
+        self.reparagraph("Indent", move |p| p.step_level(by));
+    }
+
+    pub fn set_line_spacing(&mut self, multiple: f64) {
+        self.reparagraph("Line Spacing", move |p| p.set_line_spacing(multiple));
+    }
+
+    pub fn set_anchor(&mut self, anchor: adk_core::text::Anchor) {
+        self.change_selected("Align Text", move |shape| {
+            if let Some(body) = shape.text_or_new() {
+                body.body.anchor = Some(anchor);
+            }
+        });
+    }
+
+    // ---- links -------------------------------------------------------------------
+
+    /// Link the selected shapes' text (or the text being typed in) to an
+    /// address; an empty one takes the link off.
+    pub fn set_link(&mut self, target: &str) {
+        let index = self.slide;
+        let target = target.trim().to_string();
+        let ids: Vec<u32> = match &self.editing {
+            Some(e) => vec![e.shape],
+            None => self.selected.clone(),
+        };
+        if ids.is_empty() {
+            self.note("Select a shape or some text to link");
+            return;
+        }
+        let range = self.editing.as_ref().filter(|e| e.has_selection()).map(|e| e.range());
+        self.change("Link", |p| {
+            let rel = if target.is_empty() { None } else { edit::add_link(p, index, &target) };
+            if let Some(s) = p.slide_mut(index) {
+                for id in &ids {
+                    if let Some(body) = s.shape_mut(*id).and_then(Shape::text_mut) {
+                        match range {
+                            Some((a, b)) => typing::restyle(body, a, b, &|props| link_props(props, rel.as_deref())),
+                            None => edit::set_body_link(body, rel.as_deref()),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn current_link(&self) -> String {
+        let id = self.editing.as_ref().map(|e| e.shape).or_else(|| self.selected.first().copied());
+        id.and_then(|id| self.current()?.shape(id)?.text().and_then(|b| edit::body_link(&self.pres, self.slide, b)))
+            .unwrap_or_default()
+    }
+
+    // ---- clipboard -------------------------------------------------------------------
+
+    /// Take the selected shapes for a paste.
+    pub fn copy_selected(&mut self) -> Option<String> {
+        let slide = self.current()?;
+        let shapes: Vec<Shape> = self.selected.iter().filter_map(|id| slide.shape(*id).cloned()).collect();
+        if shapes.is_empty() {
+            return None;
+        }
+        let mut pictures = Vec::new();
+        for shape in &shapes {
+            collect_pictures(shape, &mut |rel| {
+                if let Some(r) = slide.rels.get(rel) {
+                    pictures.push((rel.to_string(), adk_core::pptx::package::resolve(&slide.part, &r.target)));
+                }
+            });
+        }
+        let text = shapes.iter().filter_map(Shape::text).map(TextBody::plain_text).collect::<Vec<_>>().join("\n");
+        let text = if text.trim().is_empty() { format!("[{} shape{}]", shapes.len(), if shapes.len() == 1 { "" } else { "s" }) } else { text };
+        self.clip = Some(Clip { shapes, pictures, text: text.clone() });
+        Some(text)
+    }
+
+    /// Put the copied shapes on the current slide, `offset` EMU down and
+    /// right of where they were, with new ids.
+    pub fn paste_shapes(&mut self, offset: i64) {
+        let Some(clip) = self.clip.clone() else { return };
+        self.commit_typing();
+        let index = self.slide;
+        let mut new_ids = Vec::new();
+        self.change("Paste", |p| {
+            let Some(s) = p.slide_mut(index) else { return };
+            let mut next = s.next_shape_id();
+            // The pictures' parts get a relationship on this slide.
+            let mut rels: Vec<(String, String)> = Vec::new();
+            for (old, part) in &clip.pictures {
+                let target = adk_core::pptx::package::relative_target(&s.part, part);
+                let id = s.rels.add(adk_core::pptx::package::rel_type::IMAGE, target);
+                rels.push((old.clone(), id));
+            }
+            for shape in &clip.shapes {
+                let mut copy = shape.clone();
+                renumber(&mut copy, &mut next);
+                repoint_pictures(&mut copy, &rels);
+                if let Some(Some(x)) = copy.xfrm_mut() {
+                    x.off.x.0 += offset;
+                    x.off.y.0 += offset;
+                }
+                // A placeholder pasted is a shape of its own.
+                if let Some(nv) = copy.nv_mut()
+                    && nv.placeholder.is_some()
+                {
+                    nv.placeholder = None;
+                }
+                new_ids.extend(copy.id());
+                s.tree.push(copy);
+            }
+        });
+        self.selected = new_ids;
+    }
+
+    /// Put plain text from outside on the slide: into the text being typed,
+    /// or as a new text box.
+    pub fn paste_text(&mut self, text: &str) {
+        if self.editing.is_some() {
+            self.type_text(text);
+            return;
+        }
+        let xfrm = self.centred(5_486_400, 914_400);
+        let text = text.to_string();
+        self.insert("Paste", move |id| {
+            let mut shape = new_text_box(id, xfrm);
+            if let Some(body) = shape.text_or_new() {
+                body.set_plain_text(&text);
+            }
+            shape
+        });
+    }
+
+    // ---- find and replace ------------------------------------------------------------
+
+    /// Find the next match after the last one, going to its slide and
+    /// selecting it.
+    pub fn find_next(&mut self) -> bool {
+        self.commit_typing();
+        let found = edit::find_all(&self.pres, &self.find.needle, self.find.match_case, self.find.whole_words);
+        if found.is_empty() {
+            self.find.message = Some(format!("\"{}\" was not found.", self.find.needle));
+            self.find.last = None;
+            return false;
+        }
+        let next = match self.find.last {
+            Some(last) => found.iter().position(|f| *f == last).map_or(0, |i| (i + 1) % found.len()),
+            None => found.iter().position(|f| f.slide >= self.slide).unwrap_or(0),
+        };
+        let f = found[next];
+        self.find.last = Some(f);
+        self.find.message = Some(format!("Match {} of {}", next + 1, found.len()));
+        self.slide = f.slide;
+        self.selected = vec![f.shape];
+        if let Some(body) = self.current().and_then(|s| s.shape(f.shape)).and_then(Shape::text) {
+            let a = typing::position(body, f.paragraph, f.start);
+            let b = typing::position(body, f.paragraph, f.end);
+            self.editing = Some(TextEdit { shape: f.shape, caret: b, anchor: a, look: None, goal_x: None });
+        }
+        true
+    }
+
+    /// Replace the match that is selected, then find the next.
+    pub fn replace_one(&mut self) {
+        if let Some(f) = self.find.last {
+            let with = self.find.replacement.clone();
+            self.editing = None;
+            self.change("Replace", |p| {
+                if let Some(body) = p.slide_mut(f.slide).and_then(|s| s.shape_mut(f.shape)).and_then(Shape::text_mut) {
+                    edit::replace_in(body, f.paragraph, f.start, f.end, &with);
+                }
+            });
+            self.find.last = None;
+        }
+        self.find_next();
+    }
+
+    pub fn replace_all(&mut self) {
+        self.commit_typing();
+        self.editing = None;
+        let (needle, with, case, whole) =
+            (self.find.needle.clone(), self.find.replacement.clone(), self.find.match_case, self.find.whole_words);
+        let mut count = 0;
+        self.change("Replace All", |p| count = edit::replace_all(p, &needle, &with, case, whole));
+        self.find.last = None;
+        self.find.message = Some(match count {
+            0 => format!("\"{needle}\" was not found."),
+            1 => "Replaced one match.".into(),
+            n => format!("Replaced {n} matches."),
+        });
+    }
+
+    // ---- view ------------------------------------------------------------------------
+
+    pub fn zoom_percent(&self) -> u16 {
+        self.zoom.unwrap_or(self.fitted_zoom)
+    }
+
+    pub fn zoom_in(&mut self) {
+        let now = self.zoom_percent();
+        self.zoom = Some(ZOOM_STEPS.iter().copied().find(|z| *z > now).unwrap_or(*ZOOM_STEPS.last().expect("steps")));
+    }
+
+    pub fn zoom_out(&mut self) {
+        let now = self.zoom_percent();
+        self.zoom = Some(ZOOM_STEPS.iter().rev().copied().find(|z| *z < now).unwrap_or(ZOOM_STEPS[0]));
+    }
+
+    // ---- slide show -----------------------------------------------------------------
+
+    pub fn start_show(&mut self, from: usize) {
+        self.commit_typing();
+        let from = (from..self.pres.slides.len()).find(|i| !self.pres.slides[*i].hidden).unwrap_or(from);
+        if from >= self.pres.slides.len() {
+            return;
+        }
+        self.context_menu = None;
+        self.show = Some(Show { slide: from, black: false, since: std::time::Instant::now(), from: None, editing_slide: self.slide });
+    }
+
+    /// The next or previous shown slide; past the last ends the show.
+    pub fn show_step(&mut self, forward: bool) {
+        let count = self.pres.slides.len();
+        let Some(show) = self.show.as_mut() else { return };
+        if show.black {
+            show.black = false;
+            return;
+        }
+        let mut at = show.slide as i64;
+        loop {
+            at += if forward { 1 } else { -1 };
+            if at < 0 {
+                return;
+            }
+            if at as usize >= count {
+                self.end_show();
+                return;
+            }
+            if !self.pres.slides[at as usize].hidden {
+                break;
+            }
+        }
+        show.from = Some(show.slide);
+        show.slide = at as usize;
+        show.since = std::time::Instant::now();
+    }
+
+    pub fn show_go(&mut self, index: usize) {
+        if let Some(show) = self.show.as_mut()
+            && index < self.pres.slides.len()
+        {
+            show.from = Some(show.slide);
+            show.slide = index;
+            show.since = std::time::Instant::now();
+        }
+    }
+
+    pub fn end_show(&mut self) {
+        if let Some(show) = self.show.take() {
+            self.slide = show.editing_slide.min(self.pres.slides.len().saturating_sub(1));
+        }
+    }
+
+    // ---- headers and footers ---------------------------------------------------------
+
+    pub fn header_footer(&mut self, all: bool, date: bool, number: bool, footer: Option<String>, skip_title: bool) {
+        let only = (!all).then_some(self.slide);
+        self.change("Header & Footer", |p| edit::header_footer(p, only, date, number, footer.as_deref(), skip_title));
+    }
+
+    // ---- properties ---------------------------------------------------------------------
+
+    pub fn set_properties(&mut self, title: &str, author: &str, subject: &str, keywords: &str) {
+        let (t, a, s, k) = (title.to_string(), author.to_string(), subject.to_string(), keywords.to_string());
+        self.change("Properties", |p| edit::set_properties(p, &t, &a, &s, &k));
+    }
+
+    // ---- preferences --------------------------------------------------------------
+
+    pub fn settings(&self) -> crate::settings::Settings {
+        crate::settings::Settings {
+            core: alterion_shell::settings::CoreSettings {
+                user_name: self.user_name.clone(),
+                user_initials: self.user_initials.clone(),
+                company: self.company.clone(),
+                theme: self.theme,
+                idp_issuer: self.idp_issuer.clone(),
+                idp_client_id: self.idp_client_id.clone(),
+                idp_account_url: self.idp_account_url.clone(),
+                sign_in: self.sign_in,
+                licence_acknowledged: self.licence_acknowledged.clone(),
+                licence_acknowledged_at: self.licence_acknowledged_at.clone(),
+                last_version: self.last_version.clone(),
+                patch_notes: self.patch_notes,
+                support_page: self.support_page,
+                update_check: self.update_check,
+                skip_version: self.skip_version.clone(),
+                recent_fonts: self.recent_fonts.clone(),
+            },
+            show_notes: self.show_notes,
+            keys: self.keys.clone(),
+        }
+    }
+
+    fn apply_settings(&mut self, mut settings: crate::settings::Settings) {
+        settings.forget_a_spent_skip(crate::identity::IDENTITY.version);
+        let crate::settings::Settings { core, show_notes, keys } = settings;
+        self.user_name = core.user_name;
+        self.user_initials = core.user_initials;
+        self.company = core.company;
+        self.theme = core.theme;
+        self.show_notes = show_notes;
+        self.idp_issuer = core.idp_issuer;
+        self.idp_client_id = core.idp_client_id;
+        self.idp_account_url = core.idp_account_url;
+        self.sign_in = core.sign_in;
+        self.licence_acknowledged = core.licence_acknowledged;
+        self.licence_acknowledged_at = core.licence_acknowledged_at;
+        self.last_version = core.last_version;
+        self.patch_notes = core.patch_notes;
+        self.support_page = core.support_page;
+        self.update_check = core.update_check;
+        self.recent_fonts = core.recent_fonts;
+        self.skip_version = core.skip_version;
+        self.keys = keys;
+    }
+
+    pub fn begin_greetings(&mut self) {
+        let settings = self.settings();
+        self.greetings = alterion_shell::welcome::on_start(&settings, crate::identity::IDENTITY.version);
+        self.last_version = crate::identity::IDENTITY.version.to_string();
+    }
+
+    pub fn acknowledge_licence(&mut self) {
+        self.licence_acknowledged = crate::identity::IDENTITY.version.to_string();
+        self.licence_acknowledged_at = chrono::Utc::now().to_rfc3339();
+        self.greeting_answered();
+    }
+
+    pub fn greeting_answered(&mut self) {
+        if !self.greetings.is_empty() {
+            self.greetings.remove(0);
+        }
+    }
+
+    pub fn show_support(&mut self) {
+        self.backstage = None;
+        self.greetings.insert(0, alterion_shell::welcome::Greeting::Support { after_update: false });
+    }
+
+    // ---- updates ------------------------------------------------------------------
+
+    pub fn update_landed(&mut self, outcome: Result<Option<alterion_shell::updates::Found>, String>) {
+        self.updating = false;
+        match outcome {
+            Ok(Some(found)) if crate::settings::is_skipped(&self.skip_version, &found.version) => {
+                self.update_found = None;
+                self.update_message = Some(format!(
+                    "Version {} is available. You chose to skip it, so it is not offered. Options, under General, offers it again.",
+                    found.version
+                ));
+            }
+            Ok(Some(found)) => {
+                self.note(format!("Version {} is available", found.version));
+                self.update_message = None;
+                self.update_found = Some(found);
+            }
+            Ok(None) => {
+                self.update_found = None;
+                self.update_message = Some(format!("Version {} is the newest there is.", crate::identity::IDENTITY.version));
+            }
+            Err(why) => {
+                self.update_found = None;
+                self.update_message = Some(why);
+            }
+        }
+    }
+
+    pub fn update_blocked(&self) -> Option<String> {
+        if self.dirty() {
+            return Some(
+                "This presentation has unsaved changes. Save it first, because installing an update replaces the running program."
+                    .into(),
+            );
+        }
+        if self.updating {
+            return Some("An update is already being fetched.".into());
+        }
+        self.update_found.as_ref().and_then(|found| found.why_not())
+    }
+
+    pub fn skip_the_found_version(&mut self) {
+        let Some(found) = self.update_found.take() else { return };
+        self.note(format!("Version {} will not be offered again. Later versions still will.", found.version));
+        self.skip_version = found.version;
+        self.update_message = None;
+    }
+
+    pub fn offer_the_skipped_version_again(&mut self) {
+        if self.skip_version.is_empty() {
+            return;
+        }
+        self.note(format!("Version {} will be offered again at the next check.", self.skip_version));
+        self.skip_version.clear();
+    }
+
+    pub fn install_landed(&mut self, outcome: Result<alterion_shell::updates::Installed, String>) {
+        self.updating = false;
+        match outcome {
+            Ok(installed) => {
+                self.update_message = Some(match &installed {
+                    alterion_shell::updates::Installed::Replaced { kept } => format!(
+                        "The new version is in place and starts the next time you open this application. The previous one has been kept at {}.",
+                        kept.display()
+                    ),
+                    alterion_shell::updates::Installed::Downloaded { .. } => {
+                        "The installer has been downloaded and checked against its published checksum. Installing closes this application, which is what frees its files to be replaced, and starts the new version when it is done."
+                            .into()
+                    }
+                });
+                self.update_ready = Some(installed);
+                self.update_found = None;
+            }
+            Err(why) => self.update_message = Some(why),
+        }
+    }
+
+    // ---- the account ------------------------------------------------------------------
+
+    pub fn restore_session(&mut self) {
+        let Some(session) = alterion_shell::cloud::restore() else { return };
+        alterion_shell::applog::applog!("restore: signed in as {}", session.account().name);
+        self.account = Some(session.account().clone());
+        self.device = describe_device();
+        self.session = Some(session);
+    }
+
+    pub fn display_name(&self) -> String {
+        match self.account.as_ref() {
+            Some(account) if !account.name.trim().is_empty() => account.name.trim().to_string(),
+            _ => self.user_name.trim().to_string(),
+        }
+    }
+
+    pub fn account_page_url(&self) -> Option<String> {
+        let issuer = match self.session.as_ref() {
+            Some(session) => session.issuer().to_string(),
+            None => self.idp_issuer.clone(),
+        };
+        alterion_shell::cloud::account_page(&issuer, &self.idp_account_url)
+    }
+
+    pub fn session_summary(&self) -> Option<(String, String)> {
+        let session = self.session.as_ref()?;
+        Some((session.issuer().to_string(), session.expires_at().naive_local().format("%Y-%m-%d %H:%M").to_string()))
+    }
+
+    pub fn hand_over(&mut self, working: Working) -> Option<alterion_shell::cloud::Session> {
+        if self.working.is_some() {
+            return None;
+        }
+        let session = self.session.take()?;
+        self.working = Some(working);
+        self.cloud_message = None;
+        Some(session)
+    }
+
+    pub fn hand_back(&mut self, session: alterion_shell::cloud::Session) {
+        self.account = Some(session.account().clone());
+        self.session = Some(session);
+        self.working = None;
+    }
+
+    pub fn worker_lost(&mut self, what: &str) {
+        self.working = None;
+        self.cloud_message = Some(format!("{what} stopped unexpectedly. Try it again."));
+        if self.session.is_none() {
+            self.restore_session();
+        }
+    }
+
+    pub fn sign_in_blocked(&self) -> Option<&'static str> {
+        if self.idp_issuer.trim().is_empty() {
+            return Some("Fill in the identity provider address first.");
+        }
+        if self.idp_client_id.trim().is_empty() {
+            return Some("Fill in the client ID first.");
+        }
+        if self.working.is_some() {
+            return Some("Something else is talking to the server. Wait for it to finish.");
+        }
+        None
+    }
+
+    pub fn start_sign_in(&mut self) -> Option<(String, String)> {
+        if self.sign_in_blocked().is_some() {
+            return None;
+        }
+        self.working = Some(Working::SigningIn);
+        self.cloud_message = None;
+        Some((self.idp_issuer.trim().to_string(), self.idp_client_id.trim().to_string()))
+    }
+
+    pub fn sign_in_landed(&mut self, outcome: Result<alterion_shell::cloud::Session, alterion_shell::cloud::SignInError>) {
+        self.working = None;
+        match outcome {
+            Ok(session) => {
+                let account = session.account().clone();
+                let who = if account.email.is_empty() { account.name.clone() } else { account.email.clone() };
+                self.device = describe_device();
+                self.account = Some(account);
+                self.session = Some(session);
+                self.cloud_message = Some(format!("Signed in as {who}."));
+                self.status = format!("Signed in as {who}");
+            }
+            Err(error) => self.cloud_message = Some(error.to_string()),
+        }
+    }
+
+    pub fn sign_out_landed(&mut self, outcome: Result<(), String>) {
+        self.working = None;
+        self.session = None;
+        self.account = None;
+        self.device = None;
+        self.cloud_message = Some(match outcome {
+            Ok(()) => "Signed out. Nothing has been removed from this machine.".to_string(),
+            Err(why) => why,
+        });
+        self.status = "Signed out".into();
+    }
+
+    pub fn open_what_was_asked(&mut self, asked: alterion_shell::handoff::Handed) {
+        match asked {
+            alterion_shell::handoff::Handed::Path(path) => self.open_deck(path),
+            alterion_shell::handoff::Handed::Link(_) => {}
+        }
+        self.splash = false;
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The look of text, as the Home tab shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextLook {
+    pub family: String,
+    pub points: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    pub align: Option<Align>,
+    pub bullet: Option<BulletChoice>,
+}
+
+/// Where Align lines shapes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignTo {
+    Left,
+    Centre,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// Read a presentation from bytes, by what its name says it is.
+pub fn read_deck(_path: &Path, bytes: &[u8]) -> Result<Presentation, String> {
+    adk_core::pptx::read(bytes).map_err(|e| e.to_string())
+}
+
+/// Keep only what Clear Formatting leaves: the language and the like, not
+/// fills, outlines or effects.
+fn strip_look(mut e: adk_core::xml::Element) -> adk_core::xml::Element {
+    e.attrs.retain(|(k, _)| matches!(k.as_str(), "lang" | "altLang" | "dirty" | "err"));
+    e.children.retain(|n| match n {
+        adk_core::xml::Node::Element(c) => c.is("hlinkClick") || c.is("hlinkMouseOver"),
+        _ => false,
+    });
+    e
+}
+
+fn link_props(props: &mut RunProps, rel: Option<&str>) {
+    let e = props.xml.get_or_insert_with(|| adk_core::xml::Element::new("a:rPr"));
+    e.remove_children(&["hlinkClick"]);
+    if let Some(id) = rel {
+        e.children.push(adk_core::xml::Node::Element(adk_core::xml::Element::new("a:hlinkClick").with_attr("r:id", id)));
+    }
+}
+
+/// Every picture relationship a shape (or a group's children) points at.
+fn collect_pictures(shape: &Shape, found: &mut dyn FnMut(&str)) {
+    match shape {
+        Shape::Pic(pic) => {
+            if let Some(rel) = &pic.embed {
+                found(rel);
+            }
+        }
+        Shape::Group(g) => {
+            for child in &g.children {
+                collect_pictures(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Point a pasted shape's pictures at this slide's relationships.
+fn repoint_pictures(shape: &mut Shape, map: &[(String, String)]) {
+    match shape {
+        Shape::Pic(pic) => {
+            if let Some(rel) = &pic.embed
+                && let Some((_, new)) = map.iter().find(|(old, _)| old == rel)
+            {
+                pic.embed = Some(new.clone());
+                // The kept markup names the old relationship; the writer
+                // writes the picture whole without it.
+                pic.xml = None;
+            }
+        }
+        Shape::Group(g) => {
+            for child in &mut g.children {
+                repoint_pictures(child, map);
+            }
+            g.xml = None;
+        }
+        _ => {}
+    }
+}
+
+/// Give a shape, and a group's children, new ids from `next`.
+fn renumber(shape: &mut Shape, next: &mut u32) {
+    if let Some(nv) = shape.nv_mut() {
+        nv.id = *next;
+        *next += 1;
+    }
+    if let Shape::Group(g) = shape {
+        for child in &mut g.children {
+            renumber(child, next);
+        }
+    }
+}
+
+/// Start with the settings, and with whatever account the last run left.
+pub fn from_command_line() -> AppState {
+    let mut state = AppState::new();
+    state.apply_settings(crate::settings::Settings::load());
+    if state.sign_in {
+        state.restore_session();
+    }
+    state.begin_greetings();
+    state
+}
+
+pub fn asked_for_on_the_command_line() -> Option<alterion_shell::handoff::Handed> {
+    std::env::args().nth(1).as_deref().and_then(alterion_shell::handoff::Handed::from_argument)
+}
+
+// ---- recent file list -----------------------------------------------------------
+
+fn recent_path() -> Option<PathBuf> {
+    crate::settings::config_root().map(|dir| dir.join("recent.json"))
+}
+
+fn load_recent() -> Vec<RecentEntry> {
+    let Some(path) = recent_path() else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(paths) = serde_json::from_str::<Vec<String>>(&text) else { return Vec::new() };
+    paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .map(|path| RecentEntry {
+            name: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| UNTITLED.into()),
+            path,
+        })
+        .collect()
+}
+
+fn save_recent(entries: &[RecentEntry]) {
+    let Some(path) = recent_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let paths: Vec<String> = entries.iter().map(|e| e.path.to_string_lossy().to_string()).collect();
+    if let Ok(text) = serde_json::to_string_pretty(&paths) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// A name beside `path` that is not taken: `deck.pptx` becomes `deck (1).pptx`.
+pub fn free_name_beside(path: &Path) -> Option<PathBuf> {
+    if !path.exists() {
+        return Some(path.to_path_buf());
+    }
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let stem = path.file_stem()?.to_string_lossy().to_string();
+    let extension = path.extension().map(|e| e.to_string_lossy().to_string());
+    for n in 1..=999u32 {
+        let mut name = format!("{stem} ({n})");
+        if let Some(extension) = &extension {
+            name.push('.');
+            name.push_str(extension);
+        }
+        let candidate = parent.join(name);
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) { &["USERPROFILE", "HOME"] } else { &["HOME", "USERPROFILE"] };
+    for name in names {
+        if let Some(value) = std::env::var_os(name) {
+            let path = PathBuf::from(value);
+            if !path.as_os_str().is_empty() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+pub fn documents_dir() -> PathBuf {
+    let Some(home) = home_dir() else { return PathBuf::from(".") };
+    let documents = home.join("Documents");
+    if documents.is_dir() { documents } else { home }
+}
+
+pub fn browser_roots() -> Vec<(String, PathBuf)> {
+    #[cfg(windows)]
+    {
+        (b'A'..=b'Z')
+            .map(|letter| format!("{}:\\", letter as char))
+            .filter(|root| Path::new(root).exists())
+            .map(|root| (root.clone(), PathBuf::from(root)))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh() -> AppState {
+        crate::named();
+        let mut s = AppState::new();
+        s.backstage = None;
+        s
+    }
+
+    #[test]
+    fn a_change_is_undone_and_redone() {
+        let mut s = fresh();
+        assert!(!s.dirty());
+        s.insert_shape("rect", "Rectangle");
+        assert!(s.dirty());
+        let shapes = s.current().unwrap().tree.len();
+        s.undo();
+        assert_eq!(s.current().unwrap().tree.len(), shapes - 1);
+        s.redo();
+        assert_eq!(s.current().unwrap().tree.len(), shapes);
+    }
+
+    #[test]
+    fn typing_is_one_undo_step() {
+        let mut s = fresh();
+        let id = s.current().unwrap().tree[0].id().unwrap();
+        s.start_typing(id, None);
+        s.type_text("Hello");
+        s.type_text(" there");
+        s.delete_text(false, true);
+        s.commit_typing();
+        assert_eq!(s.current().unwrap().shape(id).unwrap().text().unwrap().plain_text(), "Hello ");
+        s.undo();
+        assert!(s.current().unwrap().shape(id).unwrap().text().is_none_or(|b| b.is_blank()));
+    }
+
+    #[test]
+    fn formatting_a_selection_while_typing_touches_only_it() {
+        let mut s = fresh();
+        let id = s.current().unwrap().tree[0].id().unwrap();
+        s.start_typing(id, None);
+        s.type_text("abcdef");
+        s.move_caret(2, false);
+        s.move_caret(4, true);
+        s.toggle_bold();
+        let body = s.current().unwrap().shape(id).unwrap().text().unwrap().clone();
+        assert_eq!(body.paragraphs[0].runs.len(), 3);
+        assert_eq!(body.paragraphs[0].runs[1].props().bold, Some(true));
+    }
+
+    #[test]
+    fn slides_are_added_duplicated_moved_and_deleted() {
+        let mut s = fresh();
+        s.new_slide(None);
+        assert_eq!(s.pres.slides.len(), 2);
+        assert_eq!(s.slide, 1);
+        s.duplicate_slide(1);
+        assert_eq!(s.pres.slides.len(), 3);
+        s.move_slide(2, 0);
+        assert_eq!(s.slide, 0);
+        s.delete_slide(0);
+        assert_eq!(s.pres.slides.len(), 2);
+        s.delete_slide(0);
+        s.delete_slide(0);
+        assert_eq!(s.pres.slides.len(), 1, "the last slide stays");
+    }
+
+    #[test]
+    fn copy_and_paste_makes_new_shapes() {
+        let mut s = fresh();
+        s.insert_shape("ellipse", "Oval");
+        let before = s.current().unwrap().tree.len();
+        s.copy_selected();
+        s.paste_shapes(10);
+        assert_eq!(s.current().unwrap().tree.len(), before + 1);
+        let ids: Vec<u32> = s.current().unwrap().tree.iter().filter_map(Shape::id).collect();
+        let mut unique = ids.clone();
+        unique.dedup();
+        assert_eq!(ids.len(), unique.len());
+    }
+
+    #[test]
+    fn an_empty_text_box_goes_when_typing_stops() {
+        let mut s = fresh();
+        let before = s.current().unwrap().tree.len();
+        s.insert_text_box();
+        assert!(s.editing.is_some());
+        s.deselect();
+        assert_eq!(s.current().unwrap().tree.len(), before);
+    }
+
+    #[test]
+    fn find_walks_through_matches_and_replace_all_counts() {
+        let mut s = fresh();
+        let id = s.current().unwrap().tree[0].id().unwrap();
+        s.start_typing(id, None);
+        s.type_text("one two one");
+        s.commit_typing();
+        s.find.needle = "one".into();
+        assert!(s.find_next());
+        assert_eq!(s.editing.as_ref().map(|e| e.range()), Some((0, 3)));
+        assert!(s.find_next());
+        assert_eq!(s.editing.as_ref().map(|e| e.range()), Some((8, 11)));
+        s.find.replacement = "1".into();
+        s.replace_all();
+        assert_eq!(s.current().unwrap().shape(id).unwrap().text().unwrap().plain_text(), "1 two 1");
+    }
+
+    #[test]
+    fn a_saved_deck_reopens() {
+        let mut s = fresh();
+        s.new_slide(None);
+        let dir = std::env::temp_dir().join(format!("adk-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("deck.pptx");
+        s.save_deck(path.clone());
+        assert!(!s.dirty());
+        let mut t = fresh();
+        t.open_deck(path);
+        assert_eq!(t.pres.slides.len(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zoom_steps_from_fit() {
+        let mut s = fresh();
+        s.fitted_zoom = 60;
+        s.zoom_in();
+        assert_eq!(s.zoom, Some(66));
+        s.zoom_out();
+        assert_eq!(s.zoom, Some(50));
+    }
+
+    #[test]
+    fn the_show_skips_hidden_slides_and_ends_past_the_last() {
+        let mut s = fresh();
+        s.new_slide(None);
+        s.new_slide(None);
+        s.toggle_hidden(1);
+        s.start_show(0);
+        s.show_step(true);
+        assert_eq!(s.show.as_ref().map(|x| x.slide), Some(2));
+        s.show_step(true);
+        assert!(s.show.is_none());
+    }
+}
