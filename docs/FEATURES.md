@@ -8,110 +8,159 @@ the working checklist, grouped by ribbon tab, with the file that owns each row.
 Status: **done**, **partial** (present, something a PowerPoint user expects is
 missing, said in the note), **missing**.
 
-Audit of 2026-12-18 (start of the feature pass): `adk-core` exists (model,
+Audit of 2026-12-18 (start of the feature pass): `adk-core` existed (model,
 `.pptx` read and write with byte-for-byte round trip of what it does not
-model, preset geometry, blank templates, undo history). There is no renderer,
-no application, no launcher and no packaging. Everything below that needs a
-window is therefore **missing** at audit time.
+model, preset geometry, blank templates, undo history). There was no
+renderer, no application, no launcher and no packaging.
+
+Feature pass of 2026-12-18: `adk-render` (one SVG renderer for the editor,
+thumbnails, the show, PNG and PDF), `adk-app` (the window, on the shared
+Alterion shell) and `adk-launcher` were written. App owners below are under
+`crates/adk-app/src/`.
 
 ## File backstage
 
 | Feature | Status | Owner |
 |---|---|---|
-| Open .pptx / .potx / .ppsx | done (core) | `adk-core/src/pptx/mod.rs` |
-| Save .pptx (round trip keeps unknown parts) | done (core) | `adk-core/src/pptx/mod.rs` |
+| Open .pptx / .potx / .ppsx | done | `adk-core/src/pptx/mod.rs`, `browser.rs` |
+| Save .pptx (round trip keeps unknown parts) | done | `adk-core/src/pptx/mod.rs`, `state.rs` |
+| Save As with format picker (.pptx, .potx, .ppsx), overwrite question | done | `browser.rs`, `dialogs.rs` |
+| A template opens as a new untitled presentation | done | `state.rs` |
 | Open / save .odp | missing | `adk-core/src/odp.rs` (stub) |
 | Open .ppt (binary) | missing | `adk-core/src/ppt.rs` (stub) |
-| New: blank presentation and theme gallery | partial (core builds a blank deck per theme) | `adk-core/src/templates.rs` |
-| Home: recent files | missing | |
-| Info: properties | missing | |
-| Save As with format picker | missing | |
-| Export PDF | missing | |
-| Export PNG / JPEG / SVG of slides | missing | |
-| Print (printer, copies, range, handouts) | missing | |
-| Options (general, save, keyboard) | missing | |
-| Account and About | missing | |
-| AutoRecover snapshots and recovery | missing | |
+| New: blank presentation and theme gallery | done (four built-in themes, drawn as tiles) | `backstage.rs`, `adk-core/src/templates.rs` |
+| Home: recent files | done | `backstage.rs`, `state.rs` |
+| Info: statistics, properties, title and author | done | `backstage.rs` |
+| Export PDF | done | `browser.rs`, `adk-render/src/pdf.rs` |
+| Export PNG of every slide | done | `browser.rs` |
+| Export JPEG / SVG, video, handouts to Word | missing | |
+| Print: printer, copies, slide range, layout (slides, notes, outline, handouts 1 to 9), paper, frame, grayscale, preview | done | `backstage.rs`, shell spooler |
+| Options: general, display, account, keyboard | done | `backstage.rs` |
+| Options: save, proofing, advanced | missing | |
+| Account and About | done | `backstage.rs`, `account.rs` |
+| AutoRecover snapshots and recovery | done | `recovery.rs`, `dialogs.rs` |
+| Unsaved changes guard on close, new, open | done | `state.rs`, `dialogs.rs` |
+| Updates: check, install, skip a version | done | `updates.rs`, `dialogs.rs` |
 
 ## Home
 
 | Feature | Status | Owner |
 |---|---|---|
-| Clipboard: cut, copy, paste shapes and slides | missing | |
-| Slides: new slide from layout, duplicate, delete, layout, reset | partial (core add, duplicate, delete, move) | `adk-core/src/presentation.rs` |
-| Font: family, size, grow/shrink, bold, italic, underline, strike, colour | partial (core run properties) | `adk-core/src/text.rs` |
-| Paragraph: align, bullets, numbering, indent, line spacing | partial (core align only) | `adk-core/src/text.rs` |
-| Drawing: insert shape, fill, outline, arrange | partial (core presets, new shape) | `adk-core/src/shape.rs`, `geometry/` |
-| Editing: find, replace, select all | missing | `adk-core/src/search.rs` (stub) |
-| Undo / redo | partial (core history) | `adk-core/src/history.rs` |
+| Clipboard: cut, copy, paste shapes (pictures re-linked on paste), text, pictures from other programs | done | `state.rs`, `workspace.rs` |
+| Clipboard: paste special, format painter | missing | |
+| Slides: new slide from layout, duplicate, delete, layout, reset | done | `ribbon.rs`, `state.rs` |
+| Slides: sections | missing | `adk-core/src/sections.rs` (reads only) |
+| Font: family, size, grow/shrink, bold, italic, underline, strike, colour, clear formatting | done | `ribbon.rs`, `state.rs`, `adk-core/src/typing.rs` |
+| Font: character spacing, case, highlight, shadow | missing | |
+| Paragraph: align, bullets, numbering, list level, line spacing, vertical alignment | done | `ribbon.rs`, `adk-core/src/edit.rs` |
+| Paragraph: columns, text direction, SmartArt conversion | missing | |
+| Drawing: insert shape (20 presets), fill, outline colour and weight, arrange | done | `ribbon.rs`, `state.rs` |
+| Drawing: quick styles, gradient and picture fills, effects | missing | |
+| Editing: find, replace, replace all, match case, whole words, select all | done | `dialogs.rs`, `adk-core/src/edit.rs` |
+| Undo / redo with step names, typing as one step | done | `state.rs`, `adk-core/src/history.rs` |
+
+## Editing on the slide
+
+| Feature | Status | Owner |
+|---|---|---|
+| Select, add to selection, marquee select, Tab through shapes | done | `canvas.rs` |
+| Move (drag, arrow keys, Shift keeps it straight), resize (eight handles, Shift or a picture corner keeps proportion), rotate (handle, Shift snaps to 15 degrees) | done | `canvas.rs` |
+| Type in place: caret, selection by mouse and Shift+keys, word and line movement, Enter, Shift+Enter, Tab list levels, double and triple click | done | `canvas.rs`, `adk-core/src/typing.rs` |
+| Text box grows with its text | done | `state.rs` |
+| Input method (IME) composition | missing (keys only; the shell's overlay input is single line) | |
+| Spell check as you type | missing | |
+| Smart guides, snap to grid | missing | |
 
 ## Insert
 
 | Feature | Status | Owner |
 |---|---|---|
-| New slide | partial (core) | `adk-core/src/presentation.rs` |
-| Table | missing (core reads grid only) | `adk-core/src/table.rs` |
-| Pictures | missing (core reads picture shapes) | `adk-core/src/picture.rs` |
-| Shapes | partial (core) | `adk-core/src/shape.rs` |
-| Text box | partial (core) | `adk-core/src/shape.rs` |
-| Header and footer, slide number, date | missing | `adk-core/src/fields.rs` (stub) |
-| Hyperlink | missing | `adk-core/src/links.rs` (stub) |
-| Chart, SmartArt, video, audio, equation | missing | stubs |
+| New slide | done | `ribbon.rs` |
+| Table (rows and columns dialog) | done | `dialogs.rs`, `adk-core/src/edit.rs` |
+| Table cell editing in place | missing (tables draw, their text is set through the model only) | |
+| Pictures (PNG, JPEG, GIF), alt text | done | `browser.rs`, `dialogs.rs`, `adk-core/src/edit.rs` |
+| Shapes | done | `ribbon.rs` |
+| Text box | done | `state.rs` |
+| Header and footer: date, slide number, footer, skip title slide, apply or apply to all | done | `dialogs.rs`, `adk-core/src/edit.rs` |
+| Hyperlink on text or shape | done | `dialogs.rs`, `adk-core/src/edit.rs` |
+| Chart, SmartArt, video, audio, equation, icons, 3D models | missing | stubs |
 
 ## Design
 
 | Feature | Status | Owner |
 |---|---|---|
-| Themes gallery (apply theme to deck) | partial (core built-in themes) | `adk-core/src/theme.rs` |
-| Slide size (16:9, 4:3, custom) | missing | |
-| Format background | missing | `adk-core/src/master.rs` |
+| Themes gallery (apply theme to deck) | done | `ribbon.rs`, `adk-core/src/edit.rs` |
+| Variants, custom theme colours and fonts | missing | |
+| Slide size (16:9, 4:3, A4, custom, in, cm, mm, pt) | done | `dialogs.rs` |
+| Format background: solid colour for a slide, apply to all, reset | done | `ribbon.rs`, `state.rs` |
+| Format background: gradient, picture | missing | |
+| Designer | missing (not planned: needs a service) | |
 
 ## Transitions
 
 | Feature | Status | Owner |
 |---|---|---|
-| Transition gallery, duration, advance on click / after | partial (core reads) | `adk-core/src/transition.rs` |
+| Transition gallery (14), effect direction, duration, on click, after, apply to all | done | `ribbon.rs`, `adk-core/src/transition.rs` |
+| Played in the slide show | done (fade, push, wipe, cover and the rest drawn as fade or slide; others as fade) | `slideshow.rs` |
+| Morph and the 3D transitions | missing | |
 
 ## Animations
 
 | Feature | Status | Owner |
 |---|---|---|
-| Entrance / emphasis / exit effects, order, timing | partial (core counts effects) | `adk-core/src/timing.rs` |
+| Entrance / emphasis / exit effects, order, timing | missing (read and kept on save; not edited or played) | `adk-core/src/timing.rs` |
 
 ## Slide Show
 
 | Feature | Status | Owner |
 |---|---|---|
-| From beginning, from current slide | missing | |
-| Keyboard navigation, black/white screen, end show | missing | |
-| Presenter view | missing | |
-| Hide slide | partial (core flag) | `adk-core/src/presentation.rs` |
+| From beginning (F5), from current slide (Shift+F5) | done | `slideshow.rs` |
+| Keyboard navigation, number then Enter, black screen, end show, click and right click | done | `slideshow.rs` |
+| Hidden slides skipped | done | `state.rs` |
+| Automatic advance from slide timings | done | `slideshow.rs` |
+| Hide slide | done | `ribbon.rs`, `thumbs.rs` |
+| Presenter view, pen and laser pointer, rehearse timings, record | missing | |
 
 ## Review
 
 | Feature | Status | Owner |
 |---|---|---|
-| Spelling | missing | `adk-core/src/spelling.rs` (stub) |
-| Comments | missing | `adk-core/src/comments.rs` (stub) |
+| Spelling | missing (tab not shown) | `adk-core/src/spelling.rs` (stub) |
+| Comments | missing (kept on save, not shown) | `adk-core/src/comments.rs` (stub) |
 
 ## View
 
 | Feature | Status | Owner |
 |---|---|---|
-| Normal view: thumbnails, slide, notes | missing | |
-| Slide sorter | missing | |
+| Normal view: thumbnails, slide, notes pane | done | `workspace.rs`, `thumbs.rs` |
+| Thumbnails: click, drag to reorder, keyboard, right-click menu | done | `thumbs.rs`, `contextmenu.rs` |
+| Speaker notes, typed under the slide | done | `workspace.rs`, `state.rs` |
+| Slide sorter | done | `thumbs.rs` |
 | Outline view | missing | |
-| Notes page, reading view | missing | |
-| Zoom, fit to window | missing | |
+| Notes page, reading view | missing (notes pages print and export) | |
+| Zoom (menu, status bar, Ctrl+wheel, Ctrl+= and Ctrl+-), fit to window | done | `canvas.rs`, `workspace.rs` |
 | Ruler, gridlines, guides | missing | |
-| Light and dark interface theme | missing | |
+| Slide master editing | missing | |
+| Light and dark interface theme | done | shell theme, `backstage.rs` |
 
 ## Platform
 
 | Feature | Status | Owner |
 |---|---|---|
-| Keyboard shortcuts (rebindable) | missing | |
-| Settings persistence | missing | |
-| Launcher | missing | |
-| CI workflow, packaging | missing | |
+| Keyboard shortcuts (rebindable, PowerPoint chords) | done | `keymap.rs`, `backstage.rs` |
+| Settings persistence | done | `settings.rs` |
+| Right-click menus on slide, shape, text and thumbnail | done | `contextmenu.rs` |
+| Launcher | done | `adk-launcher` |
+| CI workflow | done | `.github/workflows/ci.yml` |
+| Packaging (installers) | missing | |
 | Web (wasm) build and host bridge | missing | |
+
+## Known limits of the renderer
+
+- Text is laid out by `adk-render` against the real font metrics, one line
+  breaker for the editor, the show, PNG and PDF. Complex scripts that need
+  shaping (Arabic, Indic) are drawn but not shaped.
+- PDF pages carry slide pictures, not selectable text; notes, outlines and
+  handout labels are real text.
+- Charts, SmartArt and embedded objects draw as a labelled placeholder box.
+  They are kept whole on save, so PowerPoint still shows them.
