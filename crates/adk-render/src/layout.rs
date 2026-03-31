@@ -281,7 +281,7 @@ pub fn lay_out(body: &TextBody, frame: &Frame<'_>) -> Laid {
                         p.width - fonts::metrics(&p.family, p.bold, p.italic).width(trimmed, p.size)
                     }
                 });
-            let room = if frame.wrap { frame.width - start } else { frame.width - start };
+            let room = frame.width - start;
             let mut x = start
                 + match style.align {
                     Align::Centre => (room - content) / 2.0,
