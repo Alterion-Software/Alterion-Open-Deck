@@ -233,6 +233,69 @@ pub fn restyle(body: &mut TextBody, from: usize, to: usize, change: &impl Fn(&mu
         tidy(&mut p.runs);
     }
 }
+/// How Change Case rewrites text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Case {
+    Sentence,
+    Lower,
+    Upper,
+    Capitalise,
+    Toggle,
+}
+
+/// Rewrite the text between two positions in another case, keeping every
+/// run's look. Sentence case and Capitalise Each Word look at the
+/// character before each one, across runs.
+pub fn change_case(body: &mut TextBody, from: usize, to: usize, case: Case) {
+    let (from, to) = (from.min(to), from.max(to));
+    if from == to {
+        return;
+    }
+    let (p1, o1) = locate(body, from);
+    let (p2, o2) = locate(body, to);
+    for pi in p1..=p2 {
+        let p = &mut body.paragraphs[pi];
+        let n = para_len(p);
+        let start = if pi == p1 { o1 } else { 0 };
+        let end = if pi == p2 { o2 } else { n };
+        let before: Vec<char> = p.runs.iter().flat_map(|r| match r {
+            Run::Text { text, .. } => text.chars().collect::<Vec<_>>(),
+            other => vec![' '; run_len(other)],
+        }).take(start).collect();
+        let mut prev = before.last().copied();
+        let mut sentence_start = before.iter().rev().find(|c| !c.is_whitespace()).is_none_or(|c| matches!(c, '.' | '!' | '?'));
+        let (left, rest) = split_runs(std::mem::take(&mut p.runs), start);
+        let (mut mid, right) = split_runs(rest, end - start);
+        for run in &mut mid {
+            if let Run::Text { text, .. } = run {
+                let mut out = String::with_capacity(text.len());
+                for c in text.chars() {
+                    let word_start = prev.is_none_or(|p| !p.is_alphanumeric() && p != '\'');
+                    let next: String = match case {
+                        Case::Lower => c.to_lowercase().collect(),
+                        Case::Upper => c.to_uppercase().collect(),
+                        Case::Toggle => if c.is_uppercase() { c.to_lowercase().collect() } else { c.to_uppercase().collect() },
+                        Case::Capitalise => if word_start { c.to_uppercase().collect() } else { c.to_lowercase().collect() },
+                        Case::Sentence => if sentence_start && c.is_alphanumeric() { c.to_uppercase().collect() } else { c.to_lowercase().collect() },
+                    };
+                    out.push_str(&next);
+                    if c.is_alphanumeric() {
+                        sentence_start = false;
+                    } else if matches!(c, '.' | '!' | '?') {
+                        sentence_start = true;
+                    }
+                    prev = Some(c);
+                }
+                *text = out;
+            }
+        }
+        p.runs = left;
+        p.runs.extend(mid);
+        p.runs.extend(right);
+        tidy(&mut p.runs);
+    }
+}
+
 
 /// The look at a position: of the character before it, as the ribbon shows
 /// it with the caret there.
@@ -372,4 +435,19 @@ mod tests {
         insert(&mut body, 0, "Hi\nthere");
         assert_eq!(body.plain_text(), "Hi\nthere");
     }
+
+    #[test]
+    fn change_case_keeps_runs() {
+        let mut body = TextBody::default();
+        insert(&mut body, 0, "hello world. again here");
+        change_case(&mut body, 0, 23, Case::Sentence);
+        assert_eq!(body.plain_text(), "Hello world. Again here");
+        change_case(&mut body, 0, 23, Case::Capitalise);
+        assert_eq!(body.plain_text(), "Hello World. Again Here");
+        change_case(&mut body, 6, 11, Case::Upper);
+        assert_eq!(body.plain_text(), "Hello WORLD. Again Here");
+        change_case(&mut body, 0, 5, Case::Toggle);
+        assert_eq!(body.plain_text(), "hELLO WORLD. Again Here");
+    }
+
 }

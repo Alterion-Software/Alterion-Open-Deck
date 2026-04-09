@@ -11,7 +11,7 @@ use crate::xml::{Element, Node};
 use super::theme::{colour_in, solid_fill};
 
 /// The children of `a:rPr`, in schema order.
-const RPR_ORDER: [&str; 19] = [
+pub(crate) const RPR_ORDER: [&str; 19] = [
     "ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst", "effectDag", "highlight",
     "uLnTx", "uLn", "uFillTx", "uFill", "latin", "ea", "cs", "sym", "extLst",
 ];

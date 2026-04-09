@@ -321,6 +321,8 @@ pub struct AppState {
     pub selected: Vec<u32>,
     pub editing: Option<TextEdit>,
     pub clip: Option<Clip>,
+    /// Format Painter: a look picked up, waiting for a click to lay it on.
+    pub painter: Option<Painter>,
     /// Zoom in percent, or `None` to fit the slide to the window.
     pub zoom: Option<u16>,
     /// The zoom fitting worked out last time it was drawn, so stepping from
@@ -405,6 +407,7 @@ impl AppState {
             selected: Vec::new(),
             editing: None,
             clip: None,
+            painter: None,
             zoom: None,
             fitted_zoom: 100,
             view: View::Normal,
@@ -899,6 +902,65 @@ impl AppState {
             }
         } else {
             self.selected = vec![id];
+        }
+        if self.painter.is_some() {
+            self.paint_shape(id);
+        }
+    }
+
+    /// Format Painter: pick up the look of the selection (the text at the
+    /// caret, the shape's fill and outline), to lay on the next shape or text
+    /// selected. Clicking again puts it down.
+    pub fn pick_up_format(&mut self) {
+        if self.painter.take().is_some() {
+            return;
+        }
+        let run = match &self.editing {
+            Some(e) => self.current().and_then(|s| s.shape(e.shape)).and_then(Shape::text).map(|b| e.look.clone().unwrap_or_else(|| typing::props_at_position(b, e.caret.max(1)))),
+            None => self.selected_shapes().first().and_then(|s| s.text()).and_then(|b| b.paragraphs.first()).map(|p| p.first_props()),
+        };
+        let (fill, line) = match self.selected_shapes().first() {
+            Some(Shape::Sp(sp)) | Some(Shape::Connector(sp)) => (Some(sp.props.fill.clone()), Some(sp.props.line.clone())),
+            _ => (None, None),
+        };
+        if run.is_none() && fill.is_none() {
+            self.note("Select a shape or some text to copy its formatting");
+            return;
+        }
+        self.painter = Some(Painter { run, fill, line });
+        self.note("Format Painter: click a shape or select text to apply");
+    }
+
+    /// Lay the picked-up look on a shape.
+    fn paint_shape(&mut self, id: u32) {
+        let Some(painter) = self.painter.take() else { return };
+        let index = self.slide;
+        self.change("Format Painter", |p| {
+            let Some(shape) = p.slide_mut(index).and_then(|s| s.shape_mut(id)) else { return };
+            if let Shape::Sp(sp) | Shape::Connector(sp) = &mut *shape {
+                if let Some(fill) = &painter.fill {
+                    sp.props.fill.clone_from(fill);
+                }
+                if let Some(line) = &painter.line {
+                    sp.props.line.clone_from(line);
+                }
+            }
+            if let (Some(run), Some(body)) = (&painter.run, shape.text_mut()) {
+                body.restyle(&|props: &mut RunProps| *props = run.clone());
+            }
+        });
+    }
+
+    /// Lay the picked-up look on the text selected while typing.
+    pub fn paint_text_selection(&mut self) {
+        let Some(e) = self.editing.clone().filter(|e| e.has_selection()) else { return };
+        let Some(run) = self.painter.as_ref().and_then(|p| p.run.clone()) else { return };
+        self.painter = None;
+        let (a, b) = e.range();
+        self.begin("Format Painter");
+        if let Some((body, _)) = self.typing_body() {
+            typing::restyle(body, a, b, &|props: &mut RunProps| *props = run.clone());
+            self.generation += 1;
         }
     }
 
@@ -1466,6 +1528,8 @@ impl AppState {
         if let Some(size) = props.size {
             look.points = f64::from(size.0) / 100.0;
         }
+        look.shadow = props.shadow();
+        look.spacing = props.char_spacing().unwrap_or(0);
         if let Some(face) = &props.latin
             && !face.starts_with('+')
         {
@@ -1529,6 +1593,44 @@ impl AppState {
 
     pub fn set_text_colour(&mut self, colour: Option<u32>) {
         self.restyle("Font Colour", move |p| p.colour = colour.map(Colour::srgb));
+    }
+
+    /// Character spacing, hundredths of a point (0 is normal).
+    pub fn set_char_spacing(&mut self, spc: i32) {
+        self.restyle("Character Spacing", move |p| p.set_char_spacing(Some(spc)));
+    }
+
+    pub fn toggle_shadow(&mut self) {
+        let on = !self.text_look().shadow;
+        self.restyle("Text Shadow", move |p| p.set_shadow(on));
+    }
+
+    pub fn set_highlight(&mut self, colour: Option<u32>) {
+        self.restyle("Text Highlight Colour", move |p| p.set_highlight(colour.map(Colour::srgb)));
+    }
+
+    /// Change Case: the selection while typing, else every character of the
+    /// selected shapes.
+    pub fn change_case(&mut self, case: typing::Case) {
+        if let Some(e) = self.editing.clone() {
+            let (a, b) = if e.has_selection() {
+                e.range()
+            } else {
+                self.current().and_then(|s| s.shape(e.shape)).and_then(Shape::text).map_or((e.caret, e.caret), |body| typing::word_at(body, e.caret))
+            };
+            self.begin("Change Case");
+            if let Some((body, _)) = self.typing_body() {
+                typing::change_case(body, a, b, case);
+                self.generation += 1;
+            }
+            return;
+        }
+        self.change_selected("Change Case", move |shape| {
+            if let Some(body) = shape.text_mut() {
+                let n = typing::len(body);
+                typing::change_case(body, 0, n, case);
+            }
+        });
     }
 
     pub fn clear_formatting(&mut self) {
@@ -1655,6 +1757,38 @@ impl AppState {
             }
         });
         self.selected = new_ids;
+    }
+
+    /// Paste Special: the copied shapes as one picture, where they were.
+    pub fn paste_as_picture(&mut self) {
+        if self.clip.is_none() {
+            self.note("Copy some shapes first");
+            return;
+        }
+        self.paste_shapes(0);
+        let ids = self.selected.clone();
+        let drawn = adk_render::svg::shapes(&self.pres, self.slide, &ids, 192.0)
+            .and_then(|(svg, at)| adk_render::raster::draw(&svg).ok().and_then(|p| p.png().ok()).map(|png| (png, at)));
+        self.undo();
+        let Some((png, (x, y, w, h))) = drawn else {
+            self.note("Those shapes could not be drawn as a picture");
+            return;
+        };
+        let index = self.slide;
+        let mut new_id = None;
+        let xfrm = Xfrm::new(x, y, w, h);
+        self.change("Paste as Picture", |p| new_id = edit::add_picture(p, index, png, "png", xfrm, "Picture"));
+        if let Some(id) = new_id {
+            self.selected = vec![id];
+        }
+    }
+
+    /// Paste Special: only the copied text, taking the look of where it goes.
+    pub fn paste_text_only(&mut self) {
+        match self.clip.as_ref().map(|c| c.text.clone()) {
+            Some(text) => self.paste_text(&text),
+            None => self.note("Copy some text first"),
+        }
     }
 
     /// Put plain text from outside on the slide: into the text being typed,
@@ -2097,8 +2231,19 @@ pub struct TextLook {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    pub shadow: bool,
+    pub spacing: i32,
     pub align: Option<Align>,
     pub bullet: Option<BulletChoice>,
+}
+
+/// A look the Format Painter carries: run properties, and a shape's fill
+/// and outline (each `None` when the source had none to give).
+#[derive(Debug, Clone)]
+pub struct Painter {
+    pub run: Option<RunProps>,
+    pub fill: Option<Option<Fill>>,
+    pub line: Option<Option<Line>>,
 }
 
 /// Where Align lines shapes up.

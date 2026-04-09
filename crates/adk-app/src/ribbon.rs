@@ -8,6 +8,7 @@
 
 use adk_core::edit::{BulletChoice, Order};
 use adk_core::text::{Align, Anchor};
+use adk_core::typing::Case;
 use adk_core::theme::BUILT_IN;
 use adk_core::transition::{GALLERY, Transition};
 use alterion_shell::controls::MenuOption;
@@ -199,9 +200,9 @@ impl Ribbon {
     }
 
     fn home_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (look, has_selection, layouts) = {
+        let (look, has_selection, layouts, painting) = {
             let s = k.host.state.read(cx);
-            (s.text_look(), !s.selected.is_empty() || s.editing.is_some(), s.layouts())
+            (s.text_look(), !s.selected.is_empty() || s.editing.is_some(), s.layouts(), s.painter.is_some())
         };
         let cx: &App = cx;
         let separator = || div().w(px(1.0)).h(px(15.0)).mx(px(4.0)).bg(k.c.line).into_any_element();
@@ -212,6 +213,23 @@ impl Ribbon {
                 k.small("home-cut", "cut", "Cut", has_selection, key(Action::Cut), cx),
                 k.small("home-copy", "copy", "Copy", has_selection, key(Action::Copy), cx),
                 k.small("home-duplicate", "copy", "Duplicate", true, key(Action::Duplicate), cx),
+            ]),
+            col(vec![
+                k.menu(
+                    ("home-paste-special", "paste"), "Paste Special", SMALL,
+                    vec![
+                        MenuOption::new("paste", "Use Destination Theme", "dest"),
+                        MenuOption::new("image", "Picture", "picture"),
+                        MenuOption::new("shape-text", "Keep Text Only", "text"),
+                    ],
+                    |shared, value, _, cx| match value {
+                        "picture" => shared.state.edit(cx, |s| s.paste_as_picture()),
+                        "text" => shared.state.edit(cx, |s| s.paste_text_only()),
+                        _ => crate::workspace::paste(shared, cx),
+                    },
+                    cx,
+                ),
+                k.small("home-painter", "palette", if painting { "Format Painter (on)" } else { "Format Painter" }, has_selection || painting, act(|s| s.pick_up_format()), cx),
             ]),
         ];
 
@@ -244,7 +262,54 @@ impl Ribbon {
                 k.toggle("font-italic", "italic", "Italic (Ctrl+I)", look.italic, key(Action::Italic), cx),
                 k.toggle("font-underline", "underline", "Underline (Ctrl+U)", look.underline, key(Action::Underline), cx),
                 k.toggle("font-strike", "strikethrough", "Strikethrough", look.strike, act(|s| s.toggle_strike()), cx),
+                k.toggle("font-shadow", "shape-text", "Text Shadow", look.shadow, act(|s| s.toggle_shadow()), cx),
+                k.menu(
+                    ("font-spacing", "scale"), "", SMALL,
+                    [("Very Tight", "-300"), ("Tight", "-150"), ("Normal", "0"), ("Loose", "300"), ("Very Loose", "600")]
+                        .iter()
+                        .map(|(label, v)| MenuOption::new("scale", label, v).checked(look.spacing.to_string() == *v))
+                        .collect(),
+                    |shared, value, _, cx| {
+                        if let Ok(spc) = value.parse::<i32>() {
+                            shared.state.edit(cx, |s| s.set_char_spacing(spc))
+                        }
+                    },
+                    cx,
+                ),
+                k.menu(
+                    ("font-case", "tag"), "", SMALL,
+                    vec![
+                        MenuOption::new("tag", "Sentence case.", "sentence"),
+                        MenuOption::new("tag", "lowercase", "lower"),
+                        MenuOption::new("tag", "UPPERCASE", "upper"),
+                        MenuOption::new("tag", "Capitalize Each Word", "capital"),
+                        MenuOption::new("tag", "tOGGLE cASE", "toggle"),
+                    ],
+                    |shared, value, _, cx| {
+                        let case = match value {
+                            "lower" => Case::Lower,
+                            "upper" => Case::Upper,
+                            "capital" => Case::Capitalise,
+                            "toggle" => Case::Toggle,
+                            _ => Case::Sentence,
+                        };
+                        shared.state.edit(cx, |s| s.change_case(case))
+                    },
+                    cx,
+                ),
                 separator(),
+                k.menu(
+                    ("font-highlight", "fill-color"), "", SMALL,
+                    {
+                        let mut options = vec![MenuOption::new("no-colour", "No Color", "")];
+                        for (name, hex) in [("Yellow", "FFFF00"), ("Bright Green", "00FF00"), ("Turquoise", "00FFFF"), ("Pink", "FF00FF"), ("Blue", "0000FF"), ("Red", "FF0000"), ("Gray", "C0C0C0")] {
+                            options.push(MenuOption::new("fill-color", name, hex));
+                        }
+                        options
+                    },
+                    |shared, value, _, cx| shared.state.edit(cx, |s| s.set_highlight(u32::from_str_radix(value, 16).ok())),
+                    cx,
+                ),
                 k.menu(
                     ("font-colour", "font-color"), "", SMALL, colour_options("Automatic"),
                     |shared, value, _, cx| shared.state.edit(cx, |s| s.set_text_colour(parse_colour(value))),

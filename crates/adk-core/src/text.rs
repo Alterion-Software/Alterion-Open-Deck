@@ -139,6 +139,68 @@ impl RunProps {
             && self.latin.is_none()
     }
 
+    fn rpr(&mut self) -> &mut Element {
+        self.xml.get_or_insert_with(|| Element::new("a:rPr"))
+    }
+
+    /// `spc`: the space added between characters, in hundredths of a point.
+    pub fn char_spacing(&self) -> Option<i32> {
+        self.xml.as_ref().and_then(|e| e.attr_i64("spc")).map(|v| v as i32)
+    }
+
+    pub fn set_char_spacing(&mut self, spc: Option<i32>) {
+        let e = self.rpr();
+        e.put_attr("spc", spc.filter(|v| *v != 0).map(|v| v.to_string()));
+    }
+
+    /// `cap`: `all`, `small` or none.
+    pub fn caps(&self) -> Option<&str> {
+        self.xml.as_ref().and_then(|e| e.attr("cap")).filter(|c| *c != "none")
+    }
+
+    pub fn set_caps(&mut self, cap: Option<&str>) {
+        self.rpr().put_attr("cap", Some(cap.unwrap_or("none").to_string()));
+    }
+
+    /// `a:highlight`, the colour drawn behind the characters.
+    pub fn highlight(&self) -> Option<Colour> {
+        self.xml.as_ref().and_then(|e| e.child("highlight")).and_then(crate::pptx::theme::colour_in)
+    }
+
+    pub fn set_highlight(&mut self, colour: Option<Colour>) {
+        let e = self.rpr();
+        e.remove_children(&["highlight"]);
+        if let Some(c) = colour {
+            let mut h = Element::new("a:highlight");
+            h.children = crate::pptx::theme::solid_fill(&c).children;
+            e.set_child(h, &crate::pptx::text::RPR_ORDER);
+        }
+    }
+
+    /// Whether the run has an outer shadow in its `a:effectLst`.
+    pub fn shadow(&self) -> bool {
+        self.xml.as_ref().and_then(|e| e.child("effectLst")).is_some_and(|l| l.child("outerShdw").is_some())
+    }
+
+    pub fn set_shadow(&mut self, on: bool) {
+        let e = self.rpr();
+        e.remove_children(&["effectLst"]);
+        if on {
+            let shadow = Element::new("a:outerShdw")
+                .with_attr("blurRad", "38100")
+                .with_attr("dist", "38100")
+                .with_attr("dir", "2700000")
+                .with_attr("algn", "tl");
+            let mut colour = Element::new("a:srgbClr").with_attr("val", "000000");
+            colour.children.push(crate::xml::Node::Element(Element::new("a:alpha").with_attr("val", "43137")));
+            let mut shadow = shadow;
+            shadow.children.push(crate::xml::Node::Element(colour));
+            let mut list = Element::new("a:effectLst");
+            list.children.push(crate::xml::Node::Element(shadow));
+            e.set_child(list, &crate::pptx::text::RPR_ORDER);
+        }
+    }
+
     /// Take every property `over` states, keeping the rest of `self`. How a
     /// level of the inheritance chain is laid over the one below it.
     pub fn overlay(&mut self, over: &RunProps) {

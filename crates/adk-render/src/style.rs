@@ -52,6 +52,8 @@ pub struct RunStyle {
     /// A hyperlink on the run, by relationship id.
     pub link: Option<String>,
     pub highlight: Option<Colour>,
+    /// An outer shadow in the run's `a:effectLst`.
+    pub shadow: bool,
 }
 
 impl Default for RunStyle {
@@ -69,6 +71,7 @@ impl Default for RunStyle {
             caps: false,
             link: None,
             highlight: None,
+            shadow: false,
         }
     }
 }
@@ -152,6 +155,9 @@ pub fn overlay_run(style: &mut RunStyle, e: &Element) {
     }
     if let Some(hl) = e.child("highlight").and_then(adk_core::pptx::theme::colour_in) {
         style.highlight = Some(hl);
+    }
+    if let Some(list) = e.child("effectLst") {
+        style.shadow = list.child("outerShdw").is_some();
     }
 }
 

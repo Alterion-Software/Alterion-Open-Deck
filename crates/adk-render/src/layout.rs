@@ -29,6 +29,9 @@ pub struct Piece {
     /// Raised (positive) or lowered, EMU.
     pub shift: f64,
     pub highlight: Option<Rgba>,
+    /// Extra space after each character, EMU.
+    pub spacing: f64,
+    pub shadow: bool,
     /// The paragraph and the character range in it this piece shows.
     pub paragraph: usize,
     pub range: (usize, usize),
@@ -202,6 +205,8 @@ pub fn lay_out(body: &TextBody, frame: &Frame<'_>) -> Laid {
                 colour,
                 shift: f64::from(rs.baseline) / 100_000.0 * size_of(rs),
                 highlight: rs.highlight.as_ref().map(|c| frame.palette.resolve(c, None)),
+                spacing: f64::from(rs.spacing) / 100.0 * PT,
+                shadow: rs.shadow,
                 paragraph: pi,
                 range: (start, end),
             }
@@ -369,6 +374,7 @@ pub fn lay_out(body: &TextBody, frame: &Frame<'_>) -> Laid {
                 && last.colour == p.colour
                 && last.shift == p.shift
                 && last.highlight == p.highlight
+                && (last.spacing, last.shadow) == (p.spacing, p.shadow)
             {
                 last.text.push_str(&p.text);
                 last.width += p.width;

@@ -362,6 +362,9 @@ impl Canvas {
     }
 
     fn mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.state().read(cx).painter.is_some() && self.state().read(cx).editing.as_ref().is_some_and(|e| e.has_selection()) {
+            self.state().edit(cx, |s| s.paint_text_selection());
+        }
         if let Drag::Marquee { start, now } = std::mem::replace(&mut self.drag, Drag::None) {
             let (l, r) = (start.0.min(now.0), start.0.max(now.0));
             let (t, b) = (start.1.min(now.1), start.1.max(now.1));

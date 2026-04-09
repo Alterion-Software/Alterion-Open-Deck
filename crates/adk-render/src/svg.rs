@@ -591,18 +591,30 @@ impl<'a> Writer<'a> {
                     deco.push("line-through");
                 }
                 let opacity = if p.colour.a < 0.999 { format!(r#" fill-opacity="{:.3}""#, p.colour.a) } else { String::new() };
+                let spacing = if p.spacing.abs() > 0.5 { format!(r#" letter-spacing="{}""#, f(p.spacing)) } else { String::new() };
+                let weight = if p.bold { r#" font-weight="bold""# } else { "" };
+                let style = if p.italic { r#" font-style="italic""# } else { "" };
+                let shown = esc(p.text.trim_end_matches(['\n', '\r']));
+                if p.shadow {
+                    let d = (p.size * 0.06).max(PT * 0.5);
+                    let _ = write!(
+                        self.out,
+                        r##"<text x="{}" y="{}" font-family="{}" font-size="{}"{weight}{style}{spacing} fill="#000000" fill-opacity="0.35" xml:space="preserve">{shown}</text>"##,
+                        f(x + d),
+                        f(base - p.shift + d),
+                        esc(&p.family),
+                        f(p.size),
+                    );
+                }
                 let _ = write!(
                     self.out,
-                    r#"<text x="{}" y="{}" font-family="{}" font-size="{}"{}{} fill="{}"{opacity}{} xml:space="preserve">{}</text>"#,
+                    r#"<text x="{}" y="{}" font-family="{}" font-size="{}"{weight}{style}{spacing} fill="{}"{opacity}{} xml:space="preserve">{shown}</text>"#,
                     f(x),
                     f(base - p.shift),
                     esc(&p.family),
                     f(p.size),
-                    if p.bold { r#" font-weight="bold""# } else { "" },
-                    if p.italic { r#" font-style="italic""# } else { "" },
                     p.colour.hex(),
                     if deco.is_empty() { String::new() } else { format!(r#" text-decoration="{}""#, deco.join(" ")) },
-                    esc(p.text.trim_end_matches(['\n', '\r']))
                 );
             }
         }
@@ -872,6 +884,49 @@ pub fn slide(pres: &Presentation, index: usize, opts: &Options) -> Option<(Strin
     }
     w.tree(&slide.tree, Level::Slide(slide), (&slide.part, &slide.rels), &mut placed, None);
     Some((w.finish(opts), placed))
+}
+
+/// Draw only some shapes of slide `index`, with no background, cropped to
+/// the box they cover: for Paste Special as a picture. Gives the SVG and the
+/// box in EMU (x, y, width, height).
+pub fn shapes(pres: &Presentation, index: usize, ids: &[u32], px_per_inch: f64) -> Option<(String, (i64, i64, i64, i64))> {
+    let slide = pres.slide(index)?;
+    let ctx = Context::of(pres, slide)?;
+    let chosen: Vec<Shape> = slide.tree.iter().filter(|s| s.id().is_some_and(|id| ids.contains(&id))).cloned().collect();
+    let opts = Options::default();
+    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts: &opts, slide_number: index + 1 };
+    let mut placed = Vec::new();
+    w.tree(&chosen, Level::Slide(slide), (&slide.part, &slide.rels), &mut placed, None);
+    let boxes: Vec<(f64, f64, f64, f64)> = chosen
+        .iter()
+        .filter_map(|s| {
+            let ancestors = resolve::ancestors(&w.ctx, Level::Slide(slide), s);
+            resolve::xfrm(s, &ancestors)
+        })
+        .map(|x| (x.off.x.0 as f64, x.off.y.0 as f64, x.ext.cx.0 as f64, x.ext.cy.0 as f64))
+        .collect();
+    if boxes.is_empty() {
+        return None;
+    }
+    let pad = PT * 4.0;
+    let x0 = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min) - pad;
+    let y0 = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min) - pad;
+    let x1 = boxes.iter().map(|b| b.0 + b.2).fold(f64::MIN, f64::max) + pad;
+    let y1 = boxes.iter().map(|b| b.1 + b.3).fold(f64::MIN, f64::max) + pad;
+    let (bw, bh) = ((x1 - x0).max(PT), (y1 - y0).max(PT));
+    let scale = px_per_inch / 914_400.0;
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{}" height="{}" viewBox="{} {} {} {}"><defs>{}</defs>{}</svg>"#,
+        f((bw * scale).round().max(1.0)),
+        f((bh * scale).round().max(1.0)),
+        f(x0),
+        f(y0),
+        f(bw),
+        f(bh),
+        w.defs,
+        w.out
+    );
+    Some((svg, (x0 as i64, y0 as i64, bw as i64, bh as i64)))
 }
 
 /// Draw a layout, its placeholders showing their prompts, for the layout
