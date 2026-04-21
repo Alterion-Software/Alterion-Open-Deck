@@ -252,6 +252,105 @@ pub fn add_picture(pres: &mut Presentation, slide: usize, bytes: Vec<u8>, ext: &
     Some(id)
 }
 
+/// Put an image in the package and relate it to slide `slide`, giving the
+/// relationship id: for a picture fill of a shape or a background.
+pub fn add_image_rel(pres: &mut Presentation, slide: usize, bytes: Vec<u8>, ext: &str) -> Option<String> {
+    let ext = match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpe" => "jpeg".to_string(),
+        other => other.to_string(),
+    };
+    let part = pres.free_part(&format!("ppt/media/image{{}}.{ext}"));
+    pres.package.put(&part, bytes);
+    let s = pres.slide_mut(slide)?;
+    Some(s.rels.add(rel_type::IMAGE, relative_target(&s.part, &part)))
+}
+
+/// `a:blipFill` stretching the related image over the box.
+pub fn picture_fill(rel: &str) -> crate::shape::Fill {
+    let blip = Element::new("a:blip").with_attr("r:embed", rel);
+    let mut stretch = Element::new("a:stretch");
+    stretch.children.push(Node::Element(Element::new("a:fillRect")));
+    let mut fill = Element::new("a:blipFill").with_attr("rotWithShape", "1");
+    fill.children.push(Node::Element(blip));
+    fill.children.push(Node::Element(stretch));
+    crate::shape::Fill::Other(fill)
+}
+
+/// A two-stop linear gradient at `angle` degrees (0 runs left to right).
+pub fn gradient_fill(from: &crate::theme::Colour, to: &crate::theme::Colour, angle: i32) -> crate::shape::Fill {
+    let mut list = Element::new("a:gsLst");
+    for (pos, c) in [(0, from), (100_000, to)] {
+        let mut gs = Element::new("a:gs").with_attr("pos", pos.to_string());
+        gs.children = crate::pptx::theme::solid_fill(c).children;
+        list.children.push(Node::Element(gs));
+    }
+    let lin = Element::new("a:lin").with_attr("ang", (i64::from(angle.rem_euclid(360)) * 60_000).to_string()).with_attr("scaled", "0");
+    let mut fill = Element::new("a:gradFill").with_attr("rotWithShape", "1");
+    fill.children.push(Node::Element(list));
+    fill.children.push(Node::Element(lin));
+    crate::shape::Fill::Other(fill)
+}
+
+/// The Shape Effects presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    Shadow,
+    Glow,
+    SoftEdges,
+}
+
+/// The children of `a:spPr`, in schema order.
+const SPPR_ORDER: [&str; 13] =
+    ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln", "effectLst", "scene3d", "sp3d"];
+
+/// Set a shape's effects to a preset, replacing what it had.
+pub fn set_effect(props: &mut crate::shape::ShapeProps, effect: Effect) {
+    let e = props.xml.get_or_insert_with(|| Element::new("p:spPr"));
+    e.remove_children(&["effectLst", "effectDag"]);
+    let colour = |hex: &str, alpha: i64| {
+        let mut c = Element::new("a:srgbClr").with_attr("val", hex);
+        c.children.push(Node::Element(Element::new("a:alpha").with_attr("val", alpha.to_string())));
+        Node::Element(c)
+    };
+    let item = match effect {
+        Effect::None => return,
+        Effect::Shadow => {
+            let mut sh = Element::new("a:outerShdw")
+                .with_attr("blurRad", "50800")
+                .with_attr("dist", "38100")
+                .with_attr("dir", "2700000")
+                .with_attr("algn", "tl")
+                .with_attr("rotWithShape", "0");
+            sh.children.push(colour("000000", 40_000));
+            sh
+        }
+        Effect::Glow => {
+            let mut g = Element::new("a:glow").with_attr("rad", "101600");
+            g.children.push(colour("FFC000", 60_000));
+            g
+        }
+        Effect::SoftEdges => Element::new("a:softEdge").with_attr("rad", "63500"),
+    };
+    let mut list = Element::new("a:effectLst");
+    list.children.push(Node::Element(item));
+    e.set_child(list, &SPPR_ORDER);
+}
+
+/// Which preset a shape's effects match, if any.
+pub fn effect_of(props: &crate::shape::ShapeProps) -> Effect {
+    let Some(list) = props.xml.as_ref().and_then(|e| e.child("effectLst")) else { return Effect::None };
+    if list.child("outerShdw").is_some() {
+        Effect::Shadow
+    } else if list.child("glow").is_some() {
+        Effect::Glow
+    } else if list.child("softEdge").is_some() {
+        Effect::SoftEdges
+    } else {
+        Effect::None
+    }
+}
+
 /// The pixel size of a PNG, JPEG or GIF, read from its header.
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(b"\x89PNG") && bytes.len() >= 24 {

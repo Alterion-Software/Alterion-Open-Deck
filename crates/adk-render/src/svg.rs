@@ -54,6 +54,9 @@ struct Writer<'a> {
     next_def: usize,
     opts: &'a Options,
     slide_number: usize,
+    /// The part whose shapes are being drawn and its relationships, for a
+    /// picture fill.
+    owner: (String, Rels),
 }
 
 fn f(v: f64) -> String {
@@ -174,6 +177,77 @@ impl<'a> Writer<'a> {
         Paint::Def(id)
     }
 
+    /// A shape's `a:effectLst` (outer shadow, glow, soft edges) as an SVG
+    /// filter, by id. `None` when it names nothing drawn.
+    fn effects(&mut self, list: &Element) -> Option<String> {
+        let mut parts = String::new();
+        let mut merge = Vec::new();
+        if let Some(glow) = list.child("glow") {
+            let r = glow.attr_i64("rad").unwrap_or(63_500) as f64;
+            let c = adk_core::pptx::theme::colour_in(glow).map_or(Rgba { r: 255, g: 192, b: 0, a: 0.6 }, |c| self.colour(&c, None));
+            let _ = write!(
+                parts,
+                r#"<feMorphology in="SourceAlpha" operator="dilate" radius="{}" result="gd"/><feGaussianBlur in="gd" stdDeviation="{}" result="gb"/><feFlood flood-color="{}" flood-opacity="{:.3}"/><feComposite in2="gb" operator="in" result="glow"/>"#,
+                f(r / 3.0),
+                f(r / 3.0),
+                c.hex(),
+                c.a
+            );
+            merge.push("glow");
+        }
+        if let Some(sh) = list.child("outerShdw") {
+            let dist = sh.attr_i64("dist").unwrap_or(38_100) as f64;
+            let dir = (sh.attr_i64("dir").unwrap_or(2_700_000) as f64 / 60_000.0).to_radians();
+            let blur = sh.attr_i64("blurRad").unwrap_or(38_100) as f64;
+            let c = adk_core::pptx::theme::colour_in(sh).map_or(Rgba { r: 0, g: 0, b: 0, a: 0.4 }, |c| self.colour(&c, None));
+            let _ = write!(
+                parts,
+                r#"<feGaussianBlur in="SourceAlpha" stdDeviation="{}" result="sb"/><feOffset in="sb" dx="{}" dy="{}" result="so"/><feFlood flood-color="{}" flood-opacity="{:.3}"/><feComposite in2="so" operator="in" result="shadow"/>"#,
+                f(blur / 2.0),
+                f(dist * dir.cos()),
+                f(dist * dir.sin()),
+                c.hex(),
+                c.a
+            );
+            merge.push("shadow");
+        }
+        let soft = list.child("softEdge").and_then(|e| e.attr_i64("rad")).map(|r| r as f64);
+        if merge.is_empty() && soft.is_none() {
+            return None;
+        }
+        let source = match soft {
+            Some(r) => {
+                let _ = write!(
+                    parts,
+                    r#"<feGaussianBlur in="SourceAlpha" stdDeviation="{}" result="ea"/><feComposite in="SourceGraphic" in2="ea" operator="in" result="soft"/>"#,
+                    f(r / 2.0)
+                );
+                "soft"
+            }
+            None => "SourceGraphic",
+        };
+        let nodes: String = merge.iter().chain(std::iter::once(&source)).map(|n| format!(r#"<feMergeNode in="{n}"/>"#)).collect();
+        let id = self.def_id();
+        let _ = write!(self.defs, r#"<filter id="{id}" x="-50%" y="-50%" width="200%" height="200%">{parts}<feMerge>{nodes}</feMerge></filter>"#);
+        Some(id)
+    }
+
+    /// A picture fill, stretched over the shape's box.
+    fn picture_fill(&mut self, e: &Element) -> Option<Paint> {
+        let embed = e.child("blip").and_then(|b| b.attr("r:embed"))?;
+        let rel = self.owner.1.get(embed).filter(|r| !r.external)?;
+        let part = resolve_target(&self.owner.0, &rel.target);
+        let bytes = self.ctx.pres.package.get(&part)?;
+        let mime = mime(&part)?;
+        let id = self.def_id();
+        let _ = write!(
+            self.defs,
+            r#"<pattern id="{id}" patternContentUnits="objectBoundingBox" width="1" height="1"><image x="0" y="0" width="1" height="1" preserveAspectRatio="none" href="data:{mime};base64,{}"/></pattern>"#,
+            base64(bytes)
+        );
+        Some(Paint::Def(id))
+    }
+
     /// A fill element (`a:solidFill`, `a:gradFill` and the rest) as a paint.
     fn fill_element(&mut self, e: &Element, placeholder: Option<Rgba>) -> Option<Paint> {
         Some(match local(&e.name) {
@@ -184,7 +258,7 @@ impl<'a> Writer<'a> {
                 .child("fgClr")
                 .and_then(adk_core::pptx::theme::colour_in)
                 .map_or(Paint::None, |c| Paint::Colour(self.colour(&c, placeholder))),
-            "blipFill" => Paint::Colour(Rgba { r: 200, g: 200, b: 200, a: 1.0 }),
+            "blipFill" => self.picture_fill(e).unwrap_or(Paint::Colour(Rgba { r: 200, g: 200, b: 200, a: 1.0 })),
             "grpFill" => return None,
             _ => return None,
         })
@@ -355,6 +429,9 @@ impl<'a> Writer<'a> {
 
     /// Draw a tree of shapes from a page whose relationships are `rels`.
     fn tree(&mut self, tree: &[Shape], level: Level<'a>, owner: (&str, &Rels), placed: &mut Vec<Placed>, map: Option<&dyn Fn(Xfrm) -> Xfrm>) {
+        if self.owner.0 != owner.0 {
+            self.owner = (owner.0.to_string(), owner.1.clone());
+        }
         for shape in tree {
             self.shape(shape, level, owner, placed, map);
         }
@@ -461,6 +538,10 @@ impl<'a> Writer<'a> {
         let stroke = self.shape_line(sp.props.line.as_ref(), ancestors, style);
         let t = Self::transform(&xfrm);
         let _ = write!(self.out, r#"<g transform="{t}">"#);
+        let effect = sp.props.xml.as_ref().and_then(|e| e.child("effectLst")).and_then(|l| self.effects(l));
+        if let Some(id) = &effect {
+            let _ = write!(self.out, r#"<g filter="url(#{id})">"#);
+        }
         if let Some(outline) = &outline {
             let filled = Self::path_data(&outline.paths, x, y, Some(true));
             if !filled.is_empty() && !matches!(fill, Paint::None) {
@@ -480,6 +561,9 @@ impl<'a> Writer<'a> {
                     f(stroke.width.max(3175.0))
                 );
             }
+        }
+        if effect.is_some() {
+            self.out.push_str("</g>");
         }
         // Text, which is not flipped with the shape.
         let text_rect = outline.as_ref().map(|o| o.text).unwrap_or(geometry::TextRect { l: 0.0, t: 0.0, r: w, b: h });
@@ -867,7 +951,15 @@ fn background_of<'a>(ctx: &Context<'a>, slide: &'a Slide) -> Option<&'a Backgrou
 pub fn slide(pres: &Presentation, index: usize, opts: &Options) -> Option<(String, Vec<Placed>)> {
     let slide = pres.slide(index)?;
     let ctx = Context::of(pres, slide)?;
-    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts, slide_number: index + 1 };
+    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts, slide_number: index + 1, owner: (slide.part.clone(), slide.rels.clone()) };
+    let (bg_part, bg_rels) = if slide.background.is_some() {
+        (&slide.part, &slide.rels)
+    } else if let Some(l) = w.ctx.layout.filter(|l| l.background.is_some()) {
+        (&l.part, &l.rels)
+    } else {
+        (&w.ctx.master.part, &w.ctx.master.rels)
+    };
+    w.owner = (bg_part.clone(), bg_rels.clone());
     w.background(background_of(&w.ctx, slide));
     let mut placed = Vec::new();
     let master = w.ctx.master;
@@ -894,7 +986,7 @@ pub fn shapes(pres: &Presentation, index: usize, ids: &[u32], px_per_inch: f64) 
     let ctx = Context::of(pres, slide)?;
     let chosen: Vec<Shape> = slide.tree.iter().filter(|s| s.id().is_some_and(|id| ids.contains(&id))).cloned().collect();
     let opts = Options::default();
-    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts: &opts, slide_number: index + 1 };
+    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts: &opts, slide_number: index + 1, owner: (slide.part.clone(), slide.rels.clone()) };
     let mut placed = Vec::new();
     w.tree(&chosen, Level::Slide(slide), (&slide.part, &slide.rels), &mut placed, None);
     let boxes: Vec<(f64, f64, f64, f64)> = chosen
@@ -935,8 +1027,11 @@ pub fn layout(pres: &Presentation, master: usize, layout_index: usize, opts: &Op
     let ctx = Context::of_layout(pres, master, layout_index)?;
     let layout = ctx.layout?;
     let m = ctx.master;
-    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts, slide_number: 1 };
+    let mut w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts, slide_number: 1, owner: (layout.part.clone(), layout.rels.clone()) };
     let bg = layout.background.as_ref().or(m.background.as_ref());
+    if layout.background.is_none() {
+        w.owner = (m.part.clone(), m.rels.clone());
+    }
     w.background(bg);
     let mut placed = Vec::new();
     if layout.show_master_shapes {
@@ -977,7 +1072,7 @@ pub fn shape_text(pres: &Presentation, index: usize, id: u32) -> Option<(Laid, f
     let shape = slide.shape(id)?;
     let ctx = Context::of(pres, slide)?;
     let opts = Options::default();
-    let w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts: &opts, slide_number: index + 1 };
+    let w = Writer { ctx, out: String::new(), defs: String::new(), next_def: 0, opts: &opts, slide_number: index + 1, owner: (slide.part.clone(), slide.rels.clone()) };
     let ancestors = resolve::ancestors(&w.ctx, Level::Slide(slide), shape);
     let xfrm = resolve::xfrm(shape, &ancestors)?;
     let Shape::Sp(sp) = shape else { return None };
@@ -1056,4 +1151,39 @@ mod tests {
             usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("valid svg");
         }
     }
+
+    #[test]
+    fn gradients_effects_text_extras_and_picture_fills_draw() {
+        use adk_core::edit;
+        let mut pres = adk_core::templates::blank(&adk_core::theme::BUILT_IN[0]);
+        let png = crate::raster::draw(r#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="red"/></svg>"#).unwrap().png().unwrap();
+        let rel = edit::add_image_rel(&mut pres, 0, png.clone(), "png").unwrap();
+        let s = pres.slide_mut(0).unwrap();
+        s.background = Some(Background::Fill(edit::picture_fill(&rel)));
+        let mut shape = adk_core::shape::new_preset(50, "rect", "Rectangle", Xfrm::new(0, 0, 914_400, 914_400));
+        if let Shape::Sp(sp) = &mut shape {
+            sp.props.fill = Some(edit::gradient_fill(&Colour::scheme("accent1"), &Colour::scheme("accent2"), 90));
+            edit::set_effect(&mut sp.props, edit::Effect::Shadow);
+        }
+        let body = shape.text_or_new().unwrap();
+        body.set_plain_text("Shadowed");
+        body.restyle(&|p: &mut adk_core::text::RunProps| {
+            p.set_shadow(true);
+            p.set_char_spacing(Some(300));
+            p.set_highlight(Some(Colour::srgb(0xFFFF00)));
+        });
+        s.tree.push(shape);
+        let (svg, _) = slide(&pres, 0, &Options::default()).unwrap();
+        assert!(svg.contains("<linearGradient"));
+        assert!(svg.contains("<filter"));
+        assert!(svg.contains("<pattern"));
+        assert!(svg.contains("letter-spacing"));
+        assert!(svg.contains("#ffff00") || svg.contains("#FFFF00"));
+        usvg::Tree::from_str(&svg, &usvg::Options::default()).expect("valid svg");
+        crate::raster::draw(&svg).expect("draws");
+        let (cut, (_, _, w, _)) = shapes(&pres, 0, &[50], 96.0).unwrap();
+        assert!(w > 914_400);
+        crate::raster::draw(&cut).expect("draws alone");
+    }
+
 }

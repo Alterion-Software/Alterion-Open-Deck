@@ -323,6 +323,8 @@ pub struct AppState {
     pub clip: Option<Clip>,
     /// Format Painter: a look picked up, waiting for a click to lay it on.
     pub painter: Option<Painter>,
+    /// What the picture browser's pick is for.
+    pub picture_for: PictureFor,
     /// Zoom in percent, or `None` to fit the slide to the window.
     pub zoom: Option<u16>,
     /// The zoom fitting worked out last time it was drawn, so stepping from
@@ -408,6 +410,7 @@ impl AppState {
             editing: None,
             clip: None,
             painter: None,
+            picture_for: PictureFor::Insert,
             zoom: None,
             fitted_zoom: 100,
             view: View::Normal,
@@ -829,6 +832,148 @@ impl AppState {
         let index = self.slide;
         let _ = self.pres.set_notes(index, text);
         self.generation += 1;
+    }
+
+    /// Ask for a picture, for `purpose`.
+    pub fn browse_picture(&mut self, purpose: PictureFor) {
+        self.picture_for = purpose;
+        self.dialog = Some(Dialog::InsertPicture);
+    }
+
+    /// The picture browser's pick.
+    pub fn use_picture(&mut self, path: &Path) {
+        let purpose = std::mem::take(&mut self.picture_for);
+        if purpose == PictureFor::Insert {
+            self.insert_picture(path);
+            return;
+        }
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.note(format!("Could not read the picture: {e}"));
+                return;
+            }
+        };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
+        let index = self.slide;
+        match purpose {
+            PictureFor::Insert => {}
+            PictureFor::ShapeFill => {
+                let ids = self.selected.clone();
+                self.change("Picture Fill", |p| {
+                    let Some(rel) = edit::add_image_rel(p, index, bytes, &ext) else { return };
+                    if let Some(s) = p.slide_mut(index) {
+                        for id in &ids {
+                            if let Some(Shape::Sp(sp)) = s.shape_mut(*id) {
+                                sp.props.fill = Some(edit::picture_fill(&rel));
+                            }
+                        }
+                    }
+                });
+            }
+            PictureFor::Background { all } => {
+                let count = self.pres.slides.len();
+                self.change("Format Background", |p| {
+                    let targets: Vec<usize> = if all { (0..count).collect() } else { vec![index] };
+                    for i in targets {
+                        if let Some(rel) = edit::add_image_rel(p, i, bytes.clone(), &ext)
+                            && let Some(s) = p.slide_mut(i)
+                        {
+                            s.background = Some(adk_core::master::Background::Fill(edit::picture_fill(&rel)));
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    /// Format Background > Apply to All: the current slide's background on
+    /// every slide. A picture is related to each slide afresh.
+    pub fn background_to_all(&mut self) {
+        let Some(slide) = self.current() else { return };
+        let bg = slide.background.clone();
+        let picture = match &bg {
+            Some(adk_core::master::Background::Fill(Fill::Other(e))) if e.is("blipFill") => e
+                .child("blip")
+                .and_then(|b| b.attr("r:embed"))
+                .and_then(|id| slide.rels.get(id))
+                .map(|r| adk_core::pptx::package::resolve(&slide.part, &r.target))
+                .and_then(|part| self.pres.package.get(&part).map(|b| (b.to_vec(), part))),
+            _ => None,
+        };
+        let (count, here) = (self.pres.slides.len(), self.slide);
+        self.change("Format Background", |p| {
+            for i in (0..count).filter(|i| *i != here) {
+                let next = match &picture {
+                    Some((bytes, part)) => {
+                        let ext = part.rsplit('.').next().unwrap_or("png").to_string();
+                        edit::add_image_rel(p, i, bytes.clone(), &ext).map(|rel| adk_core::master::Background::Fill(edit::picture_fill(&rel)))
+                    }
+                    None => bg.clone(),
+                };
+                if let Some(s) = p.slide_mut(i) {
+                    s.background = next;
+                }
+            }
+        });
+    }
+
+    /// A two-colour gradient background from the theme's accent `accent`
+    /// (1 to 6) to the background colour.
+    pub fn set_background_gradient(&mut self, accent: u8, all: bool) {
+        let targets: Vec<usize> = if all { (0..self.pres.slides.len()).collect() } else { vec![self.slide] };
+        let fill = edit::gradient_fill(&Colour::scheme("bg1"), &Colour::scheme(&format!("accent{accent}")), 90);
+        self.change("Format Background", |p| {
+            for i in targets {
+                if let Some(s) = p.slide_mut(i) {
+                    s.background = Some(adk_core::master::Background::Fill(fill.clone()));
+                }
+            }
+        });
+    }
+
+    /// A gradient fill from the theme accent to a lighter tint of it.
+    pub fn set_gradient_fill(&mut self, accent: u8, angle: i32) {
+        let base = Colour::scheme(&format!("accent{accent}"));
+        let light = base.clone().with("lumMod", 40_000).with("lumOff", 60_000);
+        let fill = edit::gradient_fill(&light, &base, angle);
+        self.change_selected("Gradient Fill", |shape| {
+            if let Shape::Sp(sp) = shape {
+                sp.props.fill = Some(fill.clone());
+            }
+        });
+    }
+
+    pub fn set_effect(&mut self, effect: edit::Effect) {
+        self.change_selected("Shape Effects", |shape| {
+            if let Shape::Sp(sp) | Shape::Connector(sp) = shape {
+                edit::set_effect(&mut sp.props, effect);
+            }
+        });
+    }
+
+    /// A Shape Style from the gallery: `style` 0 is a filled accent with
+    /// light text, 1 a light outline with accent text, 2 an intense
+    /// gradient; `accent` is 1 to 6.
+    pub fn quick_style(&mut self, style: u8, accent: u8) {
+        let accent_c = Colour::scheme(&format!("accent{accent}"));
+        self.change_selected("Shape Style", |shape| {
+            let Shape::Sp(sp) = shape else { return };
+            let (fill, line, text) = match style {
+                0 => (Fill::Solid(accent_c.clone()), accent_c.clone().with("shade", 50_000), Colour::scheme("lt1")),
+                1 => (Fill::Solid(Colour::scheme("lt1")), accent_c.clone(), accent_c.clone()),
+                _ => (
+                    edit::gradient_fill(&accent_c.clone().with("lumMod", 60_000).with("lumOff", 40_000), &accent_c, 90),
+                    accent_c.clone(),
+                    Colour::scheme("lt1"),
+                ),
+            };
+            sp.props.fill = Some(fill);
+            sp.props.line = Some(Line { width: Some(Emu(12_700)), fill: Some(Fill::Solid(line)), xml: sp.props.line.as_ref().and_then(|l| l.xml.clone()) });
+            if let Some(body) = sp.text.as_mut() {
+                body.restyle(&|p: &mut RunProps| p.colour = Some(text.clone()));
+            }
+        });
     }
 
     pub fn set_background(&mut self, colour: Option<u32>, all: bool) {
@@ -2235,6 +2380,15 @@ pub struct TextLook {
     pub spacing: i32,
     pub align: Option<Align>,
     pub bullet: Option<BulletChoice>,
+}
+
+/// What a picture picked in the browser is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PictureFor {
+    #[default]
+    Insert,
+    ShapeFill,
+    Background { all: bool },
 }
 
 /// A look the Format Painter carries: run properties, and a shape's fill

@@ -366,7 +366,7 @@ impl Render for FileBrowser {
                                 Browse::Picture => state.edit(cx, |s| {
                                     s.dialog = None;
                                     s.backstage = None;
-                                    s.insert_picture(&target)
+                                    s.use_picture(&target)
                                 }),
                             }
                         })

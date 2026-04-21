@@ -6,7 +6,7 @@
 //! application can do. The frame (tab strip, pinning, the button kit) is the
 //! shell's, in `alterion_shell::ribbon`.
 
-use adk_core::edit::{BulletChoice, Order};
+use adk_core::edit::{BulletChoice, Effect, Order};
 use adk_core::text::{Align, Anchor};
 use adk_core::typing::Case;
 use adk_core::theme::BUILT_IN;
@@ -20,7 +20,7 @@ use alterion_shell::theme::ActiveTheme;
 use gpui::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, SharedString, Window, div, prelude::*, px};
 
 use crate::keymap::Action;
-use crate::state::{AlignTo, AppState, BackstagePage, Dialog, Edit, RibbonTab, View};
+use crate::state::{AlignTo, AppState, BackstagePage, Dialog, Edit, PictureFor, RibbonTab, View};
 use crate::workspace::{Shared, run_action};
 
 /// The buttons a group is built from, for this ribbon.
@@ -479,21 +479,18 @@ impl Ribbon {
                         {
                             let mut o = colour_options("Reset Background");
                             o.push(MenuOption::separator());
+                            for a in 1..=6 {
+                                o.push(MenuOption::new("palette", &format!("Gradient, Accent {a}"), &format!("grad{a}")));
+                            }
+                            o.push(MenuOption::new("image", "Picture...", "picture"));
+                            o.push(MenuOption::separator());
                             o.push(MenuOption::new("fill-color", "Apply Current to All", "all"));
                             o
                         },
                         |shared, value, _, cx| shared.state.edit(cx, |s| match value {
-                            "all" => {
-                                let bg = s.current().and_then(|sl| sl.background.clone());
-                                let all = s.pres.slides.len();
-                                s.change("Format Background", |p| {
-                                    for i in 0..all {
-                                        if let Some(sl) = p.slide_mut(i) {
-                                            sl.background = bg.clone();
-                                        }
-                                    }
-                                });
-                            }
+                            "all" => s.background_to_all(),
+                            "picture" => s.browse_picture(PictureFor::Background { all: false }),
+                            v if v.starts_with("grad") => s.set_background_gradient(v[4..].parse().unwrap_or(1), false),
                             v => s.set_background(parse_colour(v), false),
                         }),
                         cx,
@@ -696,6 +693,58 @@ impl Ribbon {
                             if let Ok(w) = value.parse() {
                                 shared.state.edit(cx, |s| s.set_outline_width(w))
                             }
+                        }, cx),
+                ]), col(vec![
+                    k.menu(("fmt-quick", "palette"), "Quick Styles", SMALL.enabled(count > 0),
+                        {
+                            let mut o = Vec::new();
+                            for (style, name) in [(0, "Colored Fill"), (1, "Colored Outline"), (2, "Intense Effect")] {
+                                for a in 1..=6 {
+                                    o.push(MenuOption::new("palette", &format!("{name}, Accent {a}"), &format!("{style}{a}")));
+                                }
+                            }
+                            o
+                        },
+                        |shared, value, _, cx| {
+                            let mut c = value.chars().filter_map(|c| c.to_digit(10));
+                            if let (Some(style), Some(accent)) = (c.next(), c.next()) {
+                                shared.state.edit(cx, |s| s.quick_style(style as u8, accent as u8))
+                            }
+                        }, cx),
+                    k.menu(("fmt-gradient", "fill-color"), "Gradient", SMALL.enabled(count > 0),
+                        {
+                            let mut o = Vec::new();
+                            for a in 1..=6 {
+                                o.push(MenuOption::new("fill-color", &format!("Linear Down, Accent {a}"), &format!("{a}:90")));
+                                o.push(MenuOption::new("fill-color", &format!("Linear Right, Accent {a}"), &format!("{a}:0")));
+                            }
+                            o.push(MenuOption::separator());
+                            o.push(MenuOption::new("image", "Picture...", "picture"));
+                            o
+                        },
+                        |shared, value, _, cx| {
+                            if value == "picture" {
+                                shared.state.edit(cx, |s| s.browse_picture(PictureFor::ShapeFill));
+                            } else if let Some((a, ang)) = value.split_once(':') {
+                                let (a, ang) = (a.parse().unwrap_or(1), ang.parse().unwrap_or(90));
+                                shared.state.edit(cx, |s| s.set_gradient_fill(a, ang))
+                            }
+                        }, cx),
+                    k.menu(("fmt-effects", "shapes"), "Shape Effects", SMALL.enabled(count > 0),
+                        vec![
+                            MenuOption::new("x", "No Effect", "none"),
+                            MenuOption::new("shapes", "Shadow", "shadow"),
+                            MenuOption::new("shapes", "Glow", "glow"),
+                            MenuOption::new("shapes", "Soft Edges", "soft"),
+                        ],
+                        |shared, value, _, cx| {
+                            let effect = match value {
+                                "shadow" => Effect::Shadow,
+                                "glow" => Effect::Glow,
+                                "soft" => Effect::SoftEdges,
+                                _ => Effect::None,
+                            };
+                            shared.state.edit(cx, |s| s.set_effect(effect))
                         }, cx),
                 ])],
             ),

@@ -55,7 +55,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Paragraph: align, bullets, numbering, list level, line spacing, vertical alignment | done | `ribbon.rs`, `adk-core/src/edit.rs` |
 | Paragraph: columns, text direction, SmartArt conversion | missing | |
 | Drawing: insert shape (20 presets), fill, outline colour and weight, arrange | done | `ribbon.rs`, `state.rs` |
-| Drawing: quick styles, gradient and picture fills, effects | missing | |
+| Drawing: quick styles, gradient and picture fills, effects | done (Quick Styles gallery of 18, gradient and picture fills, shadow, glow and soft edges, all drawn) | `adk-core/src/edit.rs`, `adk-render/src/svg.rs` |
 | Editing: find, replace, replace all, match case, whole words, select all | done | `dialogs.rs`, `adk-core/src/edit.rs` |
 | Undo / redo with step names, typing as one step | done | `state.rs`, `adk-core/src/history.rs` |
 
@@ -93,7 +93,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Variants, custom theme colours and fonts | missing | |
 | Slide size (16:9, 4:3, A4, custom, in, cm, mm, pt) | done | `dialogs.rs` |
 | Format background: solid colour for a slide, apply to all, reset | done | `ribbon.rs`, `state.rs` |
-| Format background: gradient, picture | missing | |
+| Format background: gradient, picture | done (gradient from any accent, picture, apply to all) | `adk-app/src/state.rs` |
 | Designer | missing (not planned: needs a service) | |
 
 ## Transitions
