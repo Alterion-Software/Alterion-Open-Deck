@@ -9,7 +9,7 @@ use std::path::Path;
 
 use adk_core::{DeckKind, Presentation};
 use alterion_shell::recovery::Snapshot;
-pub use alterion_shell::recovery::{INTERVAL_SECONDS, Recovered, clear};
+pub use alterion_shell::recovery::{Recovered, clear};
 
 /// A presentation as a snapshot.
 struct Deck<'a>(&'a Presentation);

@@ -25,4 +25,4 @@ gpui = "0.3.0"
 gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
 # The frames gpui's images are made of; the slide is drawn by adk-render and
 # handed over as pixels.
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

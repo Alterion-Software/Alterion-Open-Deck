@@ -614,9 +614,9 @@ impl Ribbon {
     }
 
     fn view_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (view, notes, zoom) = {
+        let (view, notes, zoom, ruler, grid, guides, snap) = {
             let s = k.host.state.read(cx);
-            (s.view, s.show_notes, s.zoom_percent())
+            (s.view, s.show_notes, s.zoom_percent(), s.prefs.show_ruler, s.prefs.show_grid, s.prefs.show_guides, s.prefs.snap_to_grid)
         };
         let cx: &App = cx;
         vec![
@@ -630,7 +630,20 @@ impl Ribbon {
                     }), cx),
                 ],
             ),
-            k.group("Show", vec![k.check("view-notes", "Notes", notes, act(|s| s.show_notes = !s.show_notes), cx)]),
+            k.group(
+                "Show",
+                vec![
+                    col(vec![
+                        k.check("view-ruler", "Ruler", ruler, act(|s| s.prefs.show_ruler = !s.prefs.show_ruler), cx),
+                        k.check("view-grid", "Gridlines", grid, act(|s| s.prefs.show_grid = !s.prefs.show_grid), cx),
+                        k.check("view-guides", "Guides", guides, act(|s| s.prefs.show_guides = !s.prefs.show_guides), cx),
+                    ]),
+                    col(vec![
+                        k.check("view-notes", "Notes", notes, act(|s| s.show_notes = !s.show_notes), cx),
+                        k.check("view-snap", "Snap to Grid", snap, act(|s| s.prefs.snap_to_grid = !s.prefs.snap_to_grid), cx),
+                    ]),
+                ],
+            ),
             k.group(
                 "Zoom",
                 vec![

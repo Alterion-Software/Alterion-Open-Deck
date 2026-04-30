@@ -31,6 +31,10 @@ pub enum Browse {
 pub enum Export {
     Pdf,
     Png,
+    Jpeg,
+    Svg,
+    /// Handouts, three slides to a page with lines for notes, as a PDF.
+    Handouts,
 }
 
 /// The endings Save As writes, and their names.
@@ -63,8 +67,10 @@ pub fn offered(path: &Path, mode: Browse) -> bool {
     match mode {
         Browse::Open | Browse::Save => DECK_ENDINGS.contains(&e.as_str()),
         Browse::Picture => PICTURE_ENDINGS.contains(&e.as_str()),
-        Browse::Export(Export::Pdf) => e == "pdf",
+        Browse::Export(Export::Pdf | Export::Handouts) => e == "pdf",
         Browse::Export(Export::Png) => e == "png",
+        Browse::Export(Export::Jpeg) => e == "jpg" || e == "jpeg",
+        Browse::Export(Export::Svg) => e == "svg",
     }
 }
 
@@ -207,7 +213,17 @@ impl FileBrowser {
                         let bytes = adk_render::pdf::write(&self.shared.state.read(cx).pres, &setup);
                         std::fs::write(&target, bytes).map(|_| format!("Exported {}", target.display()))
                     }
-                    Export::Png => export_pngs(&self.shared.state.read(cx).pres, &self.dir, &name),
+                    Export::Handouts => {
+                        let target = ending_with(&self.dir.join(&name), "pdf", &["pdf"]);
+                        let s = self.shared.state.read(cx);
+                        let setup = adk_render::pdf::Setup { layout: adk_render::pdf::Layout::Handouts(3), ..s.print_setup.clone() };
+                        let bytes = adk_render::pdf::write(&s.pres, &setup);
+                        std::fs::write(&target, bytes).map(|_| format!("Exported {}", target.display()))
+                    }
+                    Export::Png | Export::Jpeg | Export::Svg => {
+                        let s = self.shared.state.read(cx);
+                        export_pictures(&s.pres, &self.dir, &name, kind, s.prefs.export_width)
+                    }
                 };
                 let message = result.unwrap_or_else(|e| format!("Could not export: {e}"));
                 self.shared.state.edit(cx, |s| s.note(message.clone()));
@@ -220,18 +236,31 @@ impl FileBrowser {
     }
 }
 
-/// Every slide as a PNG at 1920 pixels across, in a folder named after the
-/// deck.
-pub fn export_pngs(pres: &adk_core::Presentation, dir: &Path, name: &str) -> std::io::Result<String> {
+/// Every slide as a picture (PNG, JPEG or SVG) `width` pixels across, in a
+/// folder named after the deck.
+pub fn export_pictures(pres: &adk_core::Presentation, dir: &Path, name: &str, kind: Export, width: u32) -> std::io::Result<String> {
     let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string());
     let folder = dir.join(&stem);
     std::fs::create_dir_all(&folder)?;
-    let opts = adk_render::Options { width: Some(1920.0), ..adk_render::Options::default() };
+    let opts = adk_render::Options { width: Some(f64::from(width)), ..adk_render::Options::default() };
     let mut written = 0;
     for i in 0..pres.slides.len() {
         let Some((svg, _)) = adk_render::svg::slide(pres, i, &opts) else { continue };
-        let picture = adk_render::raster::draw(&svg).map_err(std::io::Error::other)?;
-        std::fs::write(folder.join(format!("Slide{}.png", i + 1)), picture.png().map_err(std::io::Error::other)?)?;
+        let n = i + 1;
+        match kind {
+            Export::Svg => std::fs::write(folder.join(format!("Slide{n}.svg")), svg.as_bytes())?,
+            Export::Jpeg => {
+                let picture = adk_render::raster::draw(&svg).map_err(std::io::Error::other)?;
+                let (w, h) = (picture.width, picture.height);
+                let rgb = image::RgbImage::from_raw(w, h, picture.rgb()).ok_or_else(|| std::io::Error::other("picture size"))?;
+                let mut out = std::io::BufWriter::new(std::fs::File::create(folder.join(format!("Slide{n}.jpg")))?);
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&rgb).map_err(std::io::Error::other)?;
+            }
+            _ => {
+                let picture = adk_render::raster::draw(&svg).map_err(std::io::Error::other)?;
+                std::fs::write(folder.join(format!("Slide{n}.png")), picture.png().map_err(std::io::Error::other)?)?;
+            }
+        }
         written += 1;
     }
     Ok(format!("Exported {written} slide{} to {}", if written == 1 { "" } else { "s" }, folder.display()))
@@ -324,6 +353,9 @@ impl Render for FileBrowser {
             let caption = match mode {
                 Browse::Export(Export::Pdf) => "Export PDF",
                 Browse::Export(Export::Png) => "Export PNGs",
+                Browse::Export(Export::Jpeg) => "Export JPEGs",
+                Browse::Export(Export::Svg) => "Export SVGs",
+                Browse::Export(Export::Handouts) => "Export Handouts",
                 _ => "Save",
             };
             block.child(field_row("", cx).child(Button::new("browse-save", caption).primary().on_click(move |_, _, cx| {
@@ -389,7 +421,10 @@ impl Render for FileBrowser {
             ),
             Browse::Picture => ("Insert Picture", "PNG, JPEG and GIF pictures can be inserted."),
             Browse::Export(Export::Pdf) => ("Export to PDF", "Every slide that is not hidden, one to a page, with the settings on the Print page."),
-            Browse::Export(Export::Png) => ("Export to PNG", "Every slide as a PNG 1920 pixels across, in a folder of the name given."),
+            Browse::Export(Export::Png) => ("Export to PNG", "Every slide as a PNG, as wide as Options > Advanced says, in a folder of the name given."),
+            Browse::Export(Export::Jpeg) => ("Export to JPEG", "Every slide as a JPEG, as wide as Options > Advanced says, in a folder of the name given."),
+            Browse::Export(Export::Svg) => ("Export to SVG", "Every slide as a scalable SVG picture, in a folder of the name given."),
+            Browse::Export(Export::Handouts) => ("Create Handouts", "Three slides to a page with lines for notes beside each, as a PDF."),
         };
         let message = self.message.clone().or_else(|| self.shared.state.read(cx).backstage_message.clone());
 
@@ -424,4 +459,19 @@ mod tests {
         assert!(offered(Path::new("a.JPG"), Browse::Picture));
         assert!(offered(Path::new("a.pdf"), Browse::Export(Export::Pdf)));
     }
+
+    #[test]
+    fn slides_export_as_jpeg_and_svg() {
+        let pres = adk_core::templates::blank(&adk_core::theme::BUILT_IN[0]);
+        let dir = std::env::temp_dir().join(format!("adk-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        export_pictures(&pres, &dir, "Deck", Export::Jpeg, 320).unwrap();
+        export_pictures(&pres, &dir, "Vector", Export::Svg, 320).unwrap();
+        let jpeg = std::fs::read(dir.join("Deck/Slide1.jpg")).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        let svg = std::fs::read_to_string(dir.join("Vector/Slide1.svg")).unwrap();
+        assert!(svg.starts_with("<svg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

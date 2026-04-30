@@ -185,8 +185,15 @@ impl Workspace {
     }
 
     fn start_timers(&self, cx: &mut Context<Self>) {
-        every(cx, Duration::from_secs(crate::recovery::INTERVAL_SECONDS), |this, cx| {
-            this.state().read(cx).snapshot();
+        // A recovery copy every so many minutes, as Options > Save says.
+        let ticks = std::cell::Cell::new(0u32);
+        every(cx, Duration::from_secs(60), move |this, cx| {
+            let s = this.state().read(cx);
+            ticks.set(ticks.get() + 1);
+            if s.prefs.autorecover && ticks.get() >= s.prefs.autorecover_minutes.max(1) {
+                ticks.set(0);
+                s.snapshot();
+            }
         });
 
         every(cx, Duration::from_millis(HANDOFF_POLL_MILLIS), |this, cx| {

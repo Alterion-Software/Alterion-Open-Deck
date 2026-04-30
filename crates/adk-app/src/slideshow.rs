@@ -215,7 +215,20 @@ impl Render for SlideShow {
                 div().absolute().left(px(x0 + dx)).top(px(y0 + dy)).w(px(w)).h(px(h)).opacity(alpha).child(img(image.clone()).size_full()),
             );
         }
-        if show.black {
+        if show.ended {
+            stage = stage.child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .bg(gpui::black())
+                    .flex()
+                    .justify_center()
+                    .pt(px(24.0))
+                    .text_color(gpui::white())
+                    .text_size(px(16.0))
+                    .child("End of slide show, click to exit."),
+            );
+        } else if show.black {
             stage = stage.child(div().absolute().size_full().bg(gpui::black()));
         }
 

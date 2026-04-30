@@ -111,17 +111,31 @@ impl BackstagePage {
 pub enum OptionsPage {
     General,
     Display,
+    Proofing,
+    Save,
+    Advanced,
     Account,
     Keyboard,
 }
 
 impl OptionsPage {
-    pub const ORDER: [OptionsPage; 4] = [OptionsPage::General, OptionsPage::Display, OptionsPage::Account, OptionsPage::Keyboard];
+    pub const ORDER: [OptionsPage; 7] = [
+        OptionsPage::General,
+        OptionsPage::Display,
+        OptionsPage::Proofing,
+        OptionsPage::Save,
+        OptionsPage::Advanced,
+        OptionsPage::Account,
+        OptionsPage::Keyboard,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             OptionsPage::General => "General",
             OptionsPage::Display => "Display",
+            OptionsPage::Proofing => "Proofing",
+            OptionsPage::Save => "Save",
+            OptionsPage::Advanced => "Advanced",
             OptionsPage::Account => "Alterion Account",
             OptionsPage::Keyboard => "Keyboard",
         }
@@ -285,6 +299,8 @@ pub struct Show {
     pub slide: usize,
     /// B or full stop: a black screen.
     pub black: bool,
+    /// Past the last slide: the black end screen, when Options say so.
+    pub ended: bool,
     /// When the slide came up, for its transition and its timing.
     pub since: std::time::Instant,
     /// The slide before, for the transition to come from.
@@ -333,6 +349,8 @@ pub struct AppState {
     pub view: View,
     pub show: Option<Show>,
     pub show_notes: bool,
+    /// View, proofing, save and advanced preferences.
+    pub prefs: crate::settings::Prefs,
     pub find: FindState,
     pub status: String,
     /// What Print and Export to PDF put on the page.
@@ -416,6 +434,7 @@ impl AppState {
             view: View::Normal,
             show: None,
             show_notes: true,
+            prefs: crate::settings::Prefs::default(),
             find: FindState::default(),
             status: "Ready".into(),
             notes_session: None,
@@ -2038,15 +2057,24 @@ impl AppState {
             return;
         }
         self.context_menu = None;
-        self.show = Some(Show { slide: from, black: false, since: std::time::Instant::now(), from: None, editing_slide: self.slide });
+        self.show = Some(Show { slide: from, black: false, ended: false, since: std::time::Instant::now(), from: None, editing_slide: self.slide });
     }
 
     /// The next or previous shown slide; past the last ends the show.
     pub fn show_step(&mut self, forward: bool) {
         let count = self.pres.slides.len();
+        let end_black = self.prefs.end_with_black;
         let Some(show) = self.show.as_mut() else { return };
         if show.black {
             show.black = false;
+            return;
+        }
+        if show.ended {
+            if forward {
+                self.end_show();
+            } else {
+                show.ended = false;
+            }
             return;
         }
         let mut at = show.slide as i64;
@@ -2056,7 +2084,11 @@ impl AppState {
                 return;
             }
             if at as usize >= count {
-                self.end_show();
+                if end_black {
+                    show.ended = true;
+                } else {
+                    self.end_show();
+                }
                 return;
             }
             if !self.pres.slides[at as usize].hidden {
@@ -2121,13 +2153,16 @@ impl AppState {
                 recent_fonts: self.recent_fonts.clone(),
             },
             show_notes: self.show_notes,
+            prefs: self.prefs.clone(),
             keys: self.keys.clone(),
         }
     }
 
     fn apply_settings(&mut self, mut settings: crate::settings::Settings) {
         settings.forget_a_spent_skip(crate::identity::IDENTITY.version);
-        let crate::settings::Settings { core, show_notes, keys } = settings;
+        let crate::settings::Settings { core, show_notes, prefs, keys } = settings;
+        self.history = History::new(prefs.undo_levels as usize);
+        self.prefs = prefs;
         self.user_name = core.user_name;
         self.user_initials = core.user_initials;
         self.company = core.company;
@@ -2735,6 +2770,13 @@ mod tests {
         s.start_show(0);
         s.show_step(true);
         assert_eq!(s.show.as_ref().map(|x| x.slide), Some(2));
+        // Past the last slide: the black end screen, then out.
+        s.show_step(true);
+        assert!(s.show.as_ref().is_some_and(|x| x.ended));
+        s.show_step(true);
+        assert!(s.show.is_none());
+        s.prefs.end_with_black = false;
+        s.start_show(2);
         s.show_step(true);
         assert!(s.show.is_none());
     }

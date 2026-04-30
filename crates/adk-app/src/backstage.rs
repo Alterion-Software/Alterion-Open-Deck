@@ -792,9 +792,13 @@ impl Backstage {
                 div()
                     .mb(px(18.0))
                     .flex()
+                    .flex_wrap()
                     .gap(px(14.0))
                     .child(card("export-pdf", "file-pdf", "PDF", "A document that looks the same everywhere, one slide to a page", Export::Pdf))
-                    .child(card("export-png", "image", "PNG pictures", "Each slide as a picture, for documents and web pages", Export::Png)),
+                    .child(card("export-png", "image", "PNG pictures", "Each slide as a picture, for documents and web pages", Export::Png))
+                    .child(card("export-jpeg", "image", "JPEG pictures", "Each slide as a smaller picture, for email and the web", Export::Jpeg))
+                    .child(card("export-svg", "file-output", "SVG pictures", "Each slide as a picture that scales without blur", Export::Svg))
+                    .child(card("export-handouts", "printer", "Handouts", "Three slides to a page with lines for notes", Export::Handouts)),
             )
             .child(self.export.clone())
             .into_any_element()
@@ -954,6 +958,9 @@ impl Backstage {
         let body = match page {
             OptionsPage::General => self.opt_general(cx),
             OptionsPage::Display => self.opt_display(cx),
+            OptionsPage::Proofing => self.opt_proofing(cx),
+            OptionsPage::Save => self.opt_save(cx),
+            OptionsPage::Advanced => self.opt_advanced(cx),
             OptionsPage::Account => self.opt_account(cx),
             OptionsPage::Keyboard => self.opt_keyboard(cx),
         };
@@ -1099,6 +1106,120 @@ impl Backstage {
     }
 
 
+
+    // ------------------------------------------------------- Proofing, Save, Advanced
+
+    fn opt_proofing(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state().clone();
+        let (check, words) = {
+            let s = state.read(cx);
+            (s.prefs.check_spelling, s.prefs.dictionary.len())
+        };
+        let clear = state.clone();
+        div()
+            .child(opt_head("When correcting spelling", true, cx))
+            .child(state_check(&state, "opt-spelling", "Check spelling as you type", check, |s| {
+                s.prefs.check_spelling = !s.prefs.check_spelling
+            }, cx))
+            .child(opt_note("Misspelled words get a red underline. Right-click one for suggestions, or use Review > Spelling to go through the deck.", cx))
+            .child(opt_head("Custom dictionary", false, cx))
+            .child(opt_note(&format!("{words} word{} added to the dictionary.", if words == 1 { "" } else { "s" }), cx))
+            .child(link_button("opt-dictionary-clear", "Clear the custom dictionary", cx, move |_, cx| {
+                clear.edit(cx, |s| s.prefs.dictionary.clear())
+            }))
+            .into_any_element()
+    }
+
+    fn opt_save(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state().clone();
+        let (auto, minutes, format) = {
+            let s = state.read(cx);
+            (s.prefs.autorecover, s.prefs.autorecover_minutes, s.prefs.save_format.clone())
+        };
+        let minutes_state = state.clone();
+        let format_state = state.clone();
+        div()
+            .child(opt_head("Save presentations", true, cx))
+            .child(setting(
+                "Save files in this format",
+                "What Save As picks first",
+                Select::new(
+                    "opt-save-format",
+                    if format == "odp" { "OpenDocument Presentation (.odp)" } else { "PowerPoint Presentation (.pptx)" },
+                    vec![Choice::plain("PowerPoint Presentation (.pptx)"), Choice::plain("OpenDocument Presentation (.odp)")],
+                )
+                .on_change(move |value, _, cx| {
+                    let odp = value.contains(".odp");
+                    format_state.edit(cx, |s| s.prefs.save_format = if odp { "odp".into() } else { "pptx".into() })
+                }),
+                cx,
+            ))
+            .child(state_check(&state, "opt-autorecover", "Save AutoRecover information", auto, |s| {
+                s.prefs.autorecover = !s.prefs.autorecover
+            }, cx))
+            .child(setting(
+                "Every",
+                "Minutes between recovery copies",
+                Select::new(
+                    "opt-autorecover-minutes",
+                    format!("{minutes} minutes"),
+                    [1, 2, 5, 10, 15, 30].iter().map(|m| Choice::plain(format!("{m} minutes"))).collect(),
+                )
+                .on_change(move |value, _, cx| {
+                    if let Some(m) = value.split_whitespace().next().and_then(|v| v.parse().ok()) {
+                        minutes_state.edit(cx, |s| s.prefs.autorecover_minutes = m)
+                    }
+                }),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn opt_advanced(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state().clone();
+        let (undo, black, width) = {
+            let s = state.read(cx);
+            (s.prefs.undo_levels, s.prefs.end_with_black, s.prefs.export_width)
+        };
+        let undo_state = state.clone();
+        let width_state = state.clone();
+        div()
+            .child(opt_head("Editing options", true, cx))
+            .child(setting(
+                "Maximum number of undos",
+                "Takes effect the next time the app starts",
+                Select::new(
+                    "opt-undo",
+                    undo.to_string(),
+                    [20, 50, 100, 150, 200, 500].iter().map(|n| Choice::plain(n.to_string())).collect(),
+                )
+                .on_change(move |value, _, cx| {
+                    if let Ok(n) = value.parse() {
+                        undo_state.edit(cx, |s| s.prefs.undo_levels = n)
+                    }
+                }),
+                cx,
+            ))
+            .child(opt_head("Slide Show", false, cx))
+            .child(state_check(&state, "opt-black", "End with black slide", black, |s| s.prefs.end_with_black = !s.prefs.end_with_black, cx))
+            .child(opt_head("Export", false, cx))
+            .child(setting(
+                "Picture width",
+                "Pixels across for PNG and JPEG export",
+                Select::new(
+                    "opt-export-width",
+                    format!("{width} px"),
+                    [1280, 1920, 2560, 3840].iter().map(|w| Choice::plain(format!("{w} px"))).collect(),
+                )
+                .on_change(move |value, _, cx| {
+                    if let Some(w) = value.split_whitespace().next().and_then(|v| v.parse().ok()) {
+                        width_state.edit(cx, |s| s.prefs.export_width = w)
+                    }
+                }),
+                cx,
+            ))
+            .into_any_element()
+    }
 
     // ------------------------------------------------------- Account
 

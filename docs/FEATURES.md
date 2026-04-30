@@ -33,10 +33,11 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Info: statistics, properties, title and author | done | `backstage.rs` |
 | Export PDF | done | `browser.rs`, `adk-render/src/pdf.rs` |
 | Export PNG of every slide | done | `browser.rs` |
-| Export JPEG / SVG, video, handouts to Word | missing | |
+| Export JPEG / SVG, handouts | done (JPEG, SVG, handouts as PDF) | `adk-app/src/browser.rs` |
+| Export video, handouts to Word | missing (no video encoder; Word handouts belong with Open Docs) | |
 | Print: printer, copies, slide range, layout (slides, notes, outline, handouts 1 to 9), paper, frame, grayscale, preview | done | `backstage.rs`, shell spooler |
 | Options: general, display, account, keyboard | done | `backstage.rs` |
-| Options: save, proofing, advanced | missing | |
+| Options: save, proofing, advanced | done (save format, AutoRecover interval; spelling as you type, dictionary; undo levels, end with black slide, export width) | `adk-app/src/backstage.rs`, `settings.rs` |
 | Account and About | done | `backstage.rs`, `account.rs` |
 | AutoRecover snapshots and recovery | done | `recovery.rs`, `dialogs.rs` |
 | Unsaved changes guard on close, new, open | done | `state.rs`, `dialogs.rs` |
@@ -69,7 +70,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Text box grows with its text | done | `state.rs` |
 | Input method (IME) composition | missing (keys only; the shell's overlay input is single line) | |
 | Spell check as you type | missing | |
-| Smart guides, snap to grid | missing | |
+| Smart guides, snap to grid | done (edges and centres of other shapes and the slide; grid of 1/12 inch) | `adk-app/src/canvas.rs` (`snap_move`) |
 
 ## Insert
 
@@ -139,7 +140,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Outline view | missing | |
 | Notes page, reading view | missing (notes pages print and export) | |
 | Zoom (menu, status bar, Ctrl+wheel, Ctrl+= and Ctrl+-), fit to window | done | `canvas.rs`, `workspace.rs` |
-| Ruler, gridlines, guides | missing | |
+| Ruler, gridlines, guides | done (View > Show; remembered between runs) | `adk-app/src/canvas.rs` |
 | Slide master editing | missing | |
 | Light and dark interface theme | done | shell theme, `backstage.rs` |
 

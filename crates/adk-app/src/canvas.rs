@@ -96,6 +96,8 @@ pub struct Canvas {
     drag: Drag,
     scroll: (f32, f32),
     frame: Frame,
+    /// Smart guides showing while a move lines up: (vertical, at), EMU.
+    smart: Vec<(bool, f64)>,
 }
 
 impl Canvas {
@@ -109,6 +111,7 @@ impl Canvas {
             drag: Drag::None,
             scroll: (0.0, 0.0),
             frame: Frame::default(),
+            smart: Vec::new(),
         }
     }
 
@@ -313,6 +316,22 @@ impl Canvas {
                 // Shift keeps the move straight across or down.
                 let (dx, dy) = if shift { if dx.abs() > dy.abs() { (dx, 0.0) } else { (0.0, dy) } } else { (dx, dy) };
                 let originals = originals.clone();
+                let (dx, dy, lines) = {
+                    let s = state.read(cx);
+                    let moving: Vec<u32> = originals.iter().map(|(id, _)| *id).collect();
+                    let boxes = |x: &Xfrm| (x.off.x.0 as f64, x.off.y.0 as f64, x.ext.cx.0 as f64, x.ext.cy.0 as f64);
+                    let x0 = originals.iter().map(|(_, o)| o.off.x.0).min().unwrap_or(0) as f64;
+                    let y0 = originals.iter().map(|(_, o)| o.off.y.0).min().unwrap_or(0) as f64;
+                    let x1 = originals.iter().map(|(_, o)| o.off.x.0 + o.ext.cx.0).max().unwrap_or(0) as f64;
+                    let y1 = originals.iter().map(|(_, o)| o.off.y.0 + o.ext.cy.0).max().unwrap_or(0) as f64;
+                    let others: Vec<(f64, f64, f64, f64)> =
+                        self.rendered.as_ref().map(|r| r.placed.iter().filter(|p| !moving.contains(&p.id)).map(|p| boxes(&p.xfrm)).collect()).unwrap_or_default();
+                    let slide = (s.pres.slide_size.cx.0 as f64, s.pres.slide_size.cy.0 as f64);
+                    let tolerance = 6.0 / self.frame.scale;
+                    snap_move((x0 + dx, y0 + dy, x1 - x0, y1 - y0), &others, slide, tolerance, s.prefs.snap_to_grid.then_some(GRID))
+                        .map_or((dx, dy, Vec::new()), |(ax, ay, lines)| (dx + ax, dy + ay, lines))
+                };
+                self.smart = lines;
                 state.edit(cx, |s| {
                     for (id, o) in &originals {
                         let mut n = *o;
@@ -362,6 +381,13 @@ impl Canvas {
     }
 
     fn mouse_up(&mut self, _event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.smart.is_empty() {
+            self.smart.clear();
+            cx.notify();
+        }
+        if matches!(self.drag, Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. }) {
+            self.drag = Drag::None;
+        }
         if self.state().read(cx).painter.is_some() && self.state().read(cx).editing.as_ref().is_some_and(|e| e.has_selection()) {
             self.state().edit(cx, |s| s.paint_text_selection());
         }
@@ -898,8 +924,75 @@ impl Render for Canvas {
             );
         }
 
-        // The selection.
         let frame = self.frame;
+        let (show_grid, show_guides, show_ruler) = {
+            let s = self.state().read(cx);
+            (s.prefs.show_grid, s.prefs.show_guides, s.prefs.show_ruler)
+        };
+        if show_grid {
+            // Lines every grid step, thinned out so they stay at least 8 px apart.
+            let mut step = GRID;
+            while step * scale < 8.0 {
+                step *= 2.0;
+            }
+            let mut x = step;
+            while x < sw_emu {
+                let (l, _) = frame.to_view(x, 0.0);
+                root = root.child(div().absolute().left(px(l)).top(px(oy)).w(px(1.0)).h(px(ph)).bg(c.ink_faint).opacity(0.5));
+                x += step;
+            }
+            let mut y = step;
+            while y < sh_emu {
+                let (_, t) = frame.to_view(0.0, y);
+                root = root.child(div().absolute().left(px(ox)).top(px(t)).w(px(pw)).h(px(1.0)).bg(c.ink_faint).opacity(0.5));
+                y += step;
+            }
+        }
+        if show_guides {
+            let (l, t) = frame.to_view(sw_emu / 2.0, sh_emu / 2.0);
+            root = root
+                .child(div().absolute().left(px(l)).top(px(oy)).w(px(1.0)).h(px(ph)).border_l_1().border_dashed().border_color(c.ink_soft))
+                .child(div().absolute().left(px(ox)).top(px(t)).w(px(pw)).h(px(1.0)).border_t_1().border_dashed().border_color(c.ink_soft));
+        }
+        for (vertical, at) in &self.smart {
+            if *vertical {
+                let (l, _) = frame.to_view(*at, 0.0);
+                root = root.child(div().absolute().left(px(l)).top(px(oy)).w(px(1.0)).h(px(ph)).bg(c.accent));
+            } else {
+                let (_, t) = frame.to_view(0.0, *at);
+                root = root.child(div().absolute().left(px(ox)).top(px(t)).w(px(pw)).h(px(1.0)).bg(c.accent));
+            }
+        }
+        if show_ruler {
+            // Inches from the slide's centre, as PowerPoint's ruler counts.
+            let bar = 18.0;
+            root = root
+                .child(div().absolute().left_0().top_0().w_full().h(px(bar)).bg(c.surface_2).border_b_1().border_color(c.line))
+                .child(div().absolute().left_0().top_0().h_full().w(px(bar)).bg(c.surface_2).border_r_1().border_color(c.line));
+            let half_inch = 457_200.0;
+            let mut i = -((sw_emu / 2.0 / half_inch).floor() as i64);
+            while (i as f64) * half_inch <= sw_emu / 2.0 {
+                let (l, _) = frame.to_view(sw_emu / 2.0 + i as f64 * half_inch, 0.0);
+                let whole = i % 2 == 0;
+                root = root.child(div().absolute().left(px(l)).top(px(if whole { 6.0 } else { 11.0 })).w(px(1.0)).h(px(if whole { 12.0 } else { 7.0 })).bg(c.ink_soft));
+                if whole && i != 0 {
+                    root = root.child(div().absolute().left(px(l + 2.0)).top(px(1.0)).text_size(px(9.0)).text_color(c.ink_soft).child((i.abs() / 2).to_string()));
+                }
+                i += 1;
+            }
+            let mut j = -((sh_emu / 2.0 / half_inch).floor() as i64);
+            while (j as f64) * half_inch <= sh_emu / 2.0 {
+                let (_, t) = frame.to_view(0.0, sh_emu / 2.0 + j as f64 * half_inch);
+                let whole = j % 2 == 0;
+                root = root.child(div().absolute().top(px(t)).left(px(if whole { 6.0 } else { 11.0 })).h(px(1.0)).w(px(if whole { 12.0 } else { 7.0 })).bg(c.ink_soft));
+                if whole && j != 0 {
+                    root = root.child(div().absolute().top(px(t + 1.0)).left(px(1.0)).text_size(px(9.0)).text_color(c.ink_soft).child((j.abs() / 2).to_string()));
+                }
+                j += 1;
+            }
+        }
+
+        // The selection.
         let rect = |x: f64, y: f64, w: f64, h: f64| {
             let (l, t) = frame.to_view(x, y);
             (l, t, (w * frame.scale) as f32, (h * frame.scale) as f32)
@@ -997,9 +1090,67 @@ impl Render for Canvas {
     }
 }
 
+/// The grid objects snap to: one twelfth of an inch, PowerPoint's default.
+const GRID: f64 = 76_200.0;
+
+/// Snap a box being moved (x, y, w, h, EMU) to the edges and centres of the
+/// other shapes and the slide (smart guides), else to the grid. Gives the
+/// adjustment in x and y and the guide lines to show (vertical, at).
+fn snap_move(b: (f64, f64, f64, f64), others: &[(f64, f64, f64, f64)], slide: (f64, f64), tolerance: f64, grid: Option<f64>) -> Option<(f64, f64, Vec<(bool, f64)>)> {
+    let mut xs: Vec<f64> = vec![0.0, slide.0 / 2.0, slide.0];
+    let mut ys: Vec<f64> = vec![0.0, slide.1 / 2.0, slide.1];
+    for o in others {
+        xs.extend([o.0, o.0 + o.2 / 2.0, o.0 + o.2]);
+        ys.extend([o.1, o.1 + o.3 / 2.0, o.1 + o.3]);
+    }
+    let best = |mine: [f64; 3], targets: &[f64]| {
+        let mut found: Option<(f64, f64)> = None;
+        for m in mine {
+            for t in targets {
+                let d = t - m;
+                if d.abs() <= tolerance && found.is_none_or(|(fd, _)| d.abs() < fd.abs()) {
+                    found = Some((d, *t));
+                }
+            }
+        }
+        found
+    };
+    let fx = best([b.0, b.0 + b.2 / 2.0, b.0 + b.2], &xs);
+    let fy = best([b.1, b.1 + b.3 / 2.0, b.1 + b.3], &ys);
+    let to_grid = |v: f64| grid.map_or(0.0, |g| (v / g).round() * g - v);
+    let mut lines = Vec::new();
+    let ax = match fx {
+        Some((d, at)) => {
+            lines.push((true, at));
+            d
+        }
+        None => to_grid(b.0),
+    };
+    let ay = match fy {
+        Some((d, at)) => {
+            lines.push((false, at));
+            d
+        }
+        None => to_grid(b.1),
+    };
+    Some((ax, ay, lines))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_snaps_to_a_neighbour_then_to_the_grid() {
+        let other = [(1_000_000.0, 1_000_000.0, 500_000.0, 500_000.0)];
+        let (ax, _, lines) = snap_move((1_020_000.0, 3_000_000.0, 200_000.0, 200_000.0), &other, (12_192_000.0, 6_858_000.0), 30_000.0, Some(GRID)).unwrap();
+        assert_eq!(ax, -20_000.0);
+        assert_eq!(lines, vec![(true, 1_000_000.0)]);
+        let (ax, ay, lines) = snap_move((2_000_000.0, 3_000_000.0, 100_000.0, 100_000.0), &[], (12_192_000.0, 6_858_000.0), 1.0, Some(GRID)).unwrap();
+        assert!(lines.is_empty());
+        assert_eq!(((2_000_000.0 + ax) / GRID).fract(), 0.0);
+        assert_eq!(((3_000_000.0 + ay) / GRID).fract(), 0.0);
+    }
 
     #[test]
     fn a_corner_drag_grows_the_box_and_keeps_proportion_when_asked() {
