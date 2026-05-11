@@ -78,7 +78,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 |---|---|---|
 | New slide | done | `ribbon.rs` |
 | Table (rows and columns dialog) | done | `dialogs.rs`, `adk-core/src/edit.rs` |
-| Table cell editing in place | missing (tables draw, their text is set through the model only) | |
+| Table cell editing in place | done (double-click a cell; Tab and Shift+Tab move between cells; right-click inserts and deletes rows and columns). Cell text is plain: per-run formatting inside a cell is kept but not edited | `adk-app/src/canvas.rs` (`open_cell`) |
 | Pictures (PNG, JPEG, GIF), alt text | done | `browser.rs`, `dialogs.rs`, `adk-core/src/edit.rs` |
 | Shapes | done | `ribbon.rs` |
 | Text box | done | `state.rs` |

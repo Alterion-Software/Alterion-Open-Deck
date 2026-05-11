@@ -25,9 +25,11 @@ use adk_render::Placed;
 use adk_render::layout::{Laid, Line};
 use alterion_shell::theme::ActiveTheme;
 use gpui::{
-    Bounds, Context, CursorStyle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Bounds, Context, CursorStyle, Entity, Focusable, KeyDownEvent, Subscription, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     RenderImage, ScrollEvent, Window, canvas, div, img, prelude::*, px,
 };
+
+use alterion_shell::controls::{TextInput, TextInputEvent};
 
 use crate::state::{AppState, ContextMenu, Edit};
 use crate::workspace::Shared;
@@ -98,6 +100,16 @@ pub struct Canvas {
     frame: Frame,
     /// Smart guides showing while a move lines up: (vertical, at), EMU.
     smart: Vec<(bool, f64)>,
+    /// A table cell being typed in: its editor, and which cell.
+    cell: Option<CellEditor>,
+}
+
+struct CellEditor {
+    input: Entity<TextInput>,
+    shape: u32,
+    row: usize,
+    col: usize,
+    _events: Subscription,
 }
 
 impl Canvas {
@@ -112,6 +124,7 @@ impl Canvas {
             scroll: (0.0, 0.0),
             frame: Frame::default(),
             smart: Vec::new(),
+            cell: None,
         }
     }
 
@@ -176,7 +189,55 @@ impl Canvas {
 
     // ---- the mouse -------------------------------------------------------------
 
+    /// Type in a table cell: an editor over the cell, Tab and Shift+Tab
+    /// moving between cells, Escape putting the text back.
+    fn open_cell(&mut self, shape: u32, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, _)) = self.state().read(cx).table_cell(shape, row, col) else { return };
+        let input = cx.new(|cx| {
+            let mut t = TextInput::multi_line("", cx);
+            t.set_text(text, cx);
+            t.select_everything(cx);
+            t
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, event: &TextInputEvent, window, cx| match event {
+            TextInputEvent::Tab { back } => {
+                let Some(c) = this.cell.as_ref() else { return };
+                let (shape, row, col) = (c.shape, c.row, c.col);
+                let Some((rows, cols)) = this.state().read(cx).table_size(shape) else { return };
+                let at = row * cols + col;
+                let next = if *back { at.checked_sub(1) } else { Some(at + 1).filter(|n| *n < rows * cols) };
+                this.close_cell(true, cx);
+                if let Some(n) = next {
+                    this.open_cell(shape, n / cols, n % cols, window, cx);
+                } else {
+                    window.focus(&this.shared.canvas_focus, cx);
+                }
+            }
+            TextInputEvent::Cancel => {
+                this.close_cell(false, cx);
+                window.focus(&this.shared.canvas_focus, cx);
+            }
+            _ => {}
+        });
+        self.state().update(cx, |s, _| s.table_focus = Some((shape, row, col)));
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.cell = Some(CellEditor { input, shape, row, col, _events: events });
+        cx.notify();
+    }
+
+    /// Close the cell editor, keeping what was typed when `keep`.
+    fn close_cell(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(c) = self.cell.take() else { return };
+        if keep {
+            let text = c.input.read(cx).text().to_string();
+            self.state().edit(cx, |s| s.set_cell_text(c.shape, c.row, c.col, &text));
+        }
+        cx.notify();
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_cell(true, cx);
         window.focus(&self.shared.canvas_focus, cx);
         let (wx, wy) = (f32::from(event.position.x), f32::from(event.position.y));
         let (x, y) = self.frame.to_slide(wx, wy);
@@ -237,6 +298,15 @@ impl Canvas {
                         s.current().and_then(|sl| sl.shape(id)).is_some_and(|sh| matches!(sh, Shape::Sp(_))),
                     )
                 };
+                // A double click in a table types in the cell clicked.
+                if !add && event.click_count >= 2 {
+                    let cell = state.read(cx).table_cell_at(id, x, y);
+                    if let Some((row, col)) = cell {
+                        state.edit(cx, |s| s.select(id, false));
+                        self.open_cell(id, row, col, window, cx);
+                        return;
+                    }
+                }
                 // A second click on a selected shape, or a double click,
                 // starts typing where it landed.
                 if has_text && !add && (event.click_count >= 2 || (already && self.in_text(id, x, y, cx))) {
@@ -290,6 +360,7 @@ impl Canvas {
                 Some(_) => {}
                 None => s.deselect(),
             }
+            s.table_focus = hit.and_then(|id| s.table_cell_at(id, x, y).map(|(r, c)| (id, r, c)));
             s.context_menu = Some(ContextMenu::Canvas { x: f64::from(wx), y: f64::from(wy) });
         });
     }
@@ -463,6 +534,9 @@ impl Canvas {
     // ---- the keyboard ---------------------------------------------------------------
 
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.cell.is_some() {
+            return;
+        }
         let keys = &event.keystroke;
         let m = keys.modifiers;
         let command = m.control || m.platform;
@@ -838,6 +912,7 @@ impl Render for Canvas {
             let _ = window.drop_image(image);
         }
         let c = *cx.colours();
+        let (c_paper, c_accent) = (c.paper, c.accent);
         let bounds = self.bounds.get();
         let (aw, ah) = (f32::from(bounds.size.width).max(200.0), f32::from(bounds.size.height).max(150.0));
 
@@ -1082,6 +1157,26 @@ impl Render for Canvas {
             }
         }
 
+        if let Some(c) = &self.cell
+            && let Some((_, b)) = self.state().read(cx).table_cell(c.shape, c.row, c.col)
+        {
+            let (l, t) = frame.to_view(b.off.x.0 as f64, b.off.y.0 as f64);
+            let (w, h) = ((b.ext.cx.0 as f64 * frame.scale) as f32, (b.ext.cy.0 as f64 * frame.scale) as f32);
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(l))
+                    .top(px(t))
+                    .w(px(w.max(60.0)))
+                    .min_h(px(h.max(24.0)))
+                    .bg(c_paper)
+                    .border_2()
+                    .border_color(c_accent)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_key_down(|_, _, cx| cx.stop_propagation())
+                    .child(c.input.clone()),
+            );
+        }
         if let Drag::Marquee { start, now } = self.drag {
             let (l, t, w, h) = rect(start.0.min(now.0), start.1.min(now.1), (start.0 - now.0).abs(), (start.1 - now.1).abs());
             root = root.child(div().absolute().left(px(l)).top(px(t)).w(px(w)).h(px(h)).border_1().border_color(c.accent).bg(c.accent_dim).opacity(0.6));

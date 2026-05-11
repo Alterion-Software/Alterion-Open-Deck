@@ -339,6 +339,8 @@ pub struct AppState {
     pub clip: Option<Clip>,
     /// Format Painter: a look picked up, waiting for a click to lay it on.
     pub painter: Option<Painter>,
+    /// The table cell last typed in or right-clicked: (shape, row, column).
+    pub table_focus: Option<(u32, usize, usize)>,
     /// What the picture browser's pick is for.
     pub picture_for: PictureFor,
     /// Zoom in percent, or `None` to fit the slide to the window.
@@ -428,6 +430,7 @@ impl AppState {
             editing: None,
             clip: None,
             painter: None,
+            table_focus: None,
             picture_for: PictureFor::Insert,
             zoom: None,
             fitted_zoom: 100,
@@ -1862,6 +1865,83 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    // ---- table cells ---------------------------------------------------------------
+
+    /// The text of a table cell, and the cell's box on the slide (EMU).
+    pub fn table_cell(&self, id: u32, row: usize, col: usize) -> Option<(String, Xfrm)> {
+        let Shape::Frame(frame) = self.current()?.shape(id)? else { return None };
+        let table = frame.table.as_ref()?;
+        let x = frame.xfrm?;
+        if row >= table.rows.len() || col >= table.columns.len() {
+            return None;
+        }
+        let left: i64 = table.columns[..col].iter().map(|c| c.0).sum();
+        let top: i64 = table.rows[..row].iter().map(|r| r.0).sum();
+        let text = edit::table_text(frame).get(row).and_then(|r| r.get(col)).cloned().unwrap_or_default();
+        Some((text, Xfrm::new(x.off.x.0 + left, x.off.y.0 + top, table.columns[col].0, table.rows[row].0)))
+    }
+
+    /// Which cell of a table a point on the slide falls in.
+    pub fn table_cell_at(&self, id: u32, px: f64, py: f64) -> Option<(usize, usize)> {
+        let Shape::Frame(frame) = self.current()?.shape(id)? else { return None };
+        let table = frame.table.as_ref()?;
+        let x = frame.xfrm?;
+        let find = |start: i64, sizes: &[adk_core::units::Emu], at: f64| {
+            let mut edge = start as f64;
+            for (i, size) in sizes.iter().enumerate() {
+                edge += size.0 as f64;
+                if at < edge {
+                    return Some(i);
+                }
+            }
+            sizes.len().checked_sub(1)
+        };
+        Some((find(x.off.y.0, &table.rows, py)?, find(x.off.x.0, &table.columns, px)?))
+    }
+
+    /// Set a table cell's text, as one step.
+    pub fn set_cell_text(&mut self, id: u32, row: usize, col: usize, text: &str) {
+        if self.table_cell(id, row, col).is_some_and(|(old, _)| old == text) {
+            return;
+        }
+        let index = self.slide;
+        self.change("Typing", |p| {
+            if let Some(Shape::Frame(frame)) = p.slide_mut(index).and_then(|s| s.shape_mut(id)) {
+                edit::set_table_cell(frame, row, col, text);
+            }
+        });
+    }
+
+    /// Insert a row (above or below) or a column (left or right) beside the
+    /// focused cell, or take its row or column away.
+    pub fn table_change(&mut self, row: bool, insert: bool, after: bool) {
+        let Some((id, r, c)) = self.table_focus else { return };
+        let index = self.slide;
+        let at = if row { r } else { c } + usize::from(insert && after);
+        let label = match (insert, row) {
+            (true, true) => "Insert Row",
+            (true, false) => "Insert Column",
+            (false, true) => "Delete Row",
+            (false, false) => "Delete Column",
+        };
+        self.change(label, |p| {
+            if let Some(Shape::Frame(frame)) = p.slide_mut(index).and_then(|s| s.shape_mut(id)) {
+                if insert {
+                    edit::table_insert(frame, row, at);
+                } else {
+                    edit::table_delete(frame, row, at);
+                }
+            }
+        });
+        self.table_focus = None;
+    }
+
+    /// The table's size in rows and columns.
+    pub fn table_size(&self, id: u32) -> Option<(usize, usize)> {
+        let Shape::Frame(frame) = self.current()?.shape(id)? else { return None };
+        frame.table.as_ref().map(|t| (t.rows.len(), t.columns.len()))
+    }
+
     // ---- clipboard -------------------------------------------------------------------
 
     /// Take the selected shapes for a paste.
@@ -2780,4 +2860,19 @@ mod tests {
         s.show_step(true);
         assert!(s.show.is_none());
     }
+
+    #[test]
+    fn table_cells_are_found_and_typed_in() {
+        let mut s = fresh();
+        s.insert_table(2, 3);
+        let id = s.selected[0];
+        let (_, b) = s.table_cell(id, 1, 2).unwrap();
+        let (x, y) = (b.off.x.0 as f64 + 10.0, b.off.y.0 as f64 + 10.0);
+        assert_eq!(s.table_cell_at(id, x, y), Some((1, 2)));
+        s.set_cell_text(id, 1, 2, "Total");
+        assert_eq!(s.table_cell(id, 1, 2).unwrap().0, "Total");
+        s.undo();
+        assert_eq!(s.table_cell(id, 1, 2).unwrap().0, "");
+    }
+
 }

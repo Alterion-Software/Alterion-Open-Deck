@@ -67,6 +67,15 @@ fn canvas_items(shared: &Shared, cx: &App) -> Vec<MenuItem> {
     items.push(action(shared, "Duplicate", "copy", Action::Duplicate));
     items.push(action(shared, "Delete", "trash", Action::Delete));
     items.push(MenuItem::separator());
+    if shapes == 1 && s.table_focus.is_some_and(|(id, _, _)| s.selected == vec![id]) {
+        items.push(change(shared, "Insert Row Above", "plus", |s| s.table_change(true, true, false)));
+        items.push(change(shared, "Insert Row Below", "plus", |s| s.table_change(true, true, true)));
+        items.push(change(shared, "Insert Column Left", "plus", |s| s.table_change(false, true, false)));
+        items.push(change(shared, "Insert Column Right", "plus", |s| s.table_change(false, true, true)));
+        items.push(change(shared, "Delete Row", "trash", |s| s.table_change(true, false, false)));
+        items.push(change(shared, "Delete Column", "trash", |s| s.table_change(false, false, false)));
+        items.push(MenuItem::separator());
+    }
     if shapes == 1 && s.selected_shapes().first().is_some_and(|sh| matches!(sh, adk_core::shape::Shape::Sp(_))) {
         let id = s.selected[0];
         items.push(change(shared, "Edit Text", "shape-text", move |s| s.start_typing(id, None)));
