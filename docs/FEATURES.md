@@ -54,7 +54,8 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Font: family, size, grow/shrink, bold, italic, underline, strike, colour, clear formatting | done | `ribbon.rs`, `state.rs`, `adk-core/src/typing.rs` |
 | Font: character spacing, case, highlight, shadow | done | `adk-core/src/text.rs`, `typing.rs` (`change_case`) |
 | Paragraph: align, bullets, numbering, list level, line spacing, vertical alignment | done | `ribbon.rs`, `adk-core/src/edit.rs` |
-| Paragraph: columns, text direction, SmartArt conversion | missing | |
+| Paragraph: columns, text direction | done (drawn; the caret while typing follows the unturned single-column layout) | `adk-render/src/svg.rs` (`text`) |
+| Paragraph: Convert to SmartArt | missing (no SmartArt model) | |
 | Drawing: insert shape (20 presets), fill, outline colour and weight, arrange | done | `ribbon.rs`, `state.rs` |
 | Drawing: quick styles, gradient and picture fills, effects | done (Quick Styles gallery of 18, gradient and picture fills, shadow, glow and soft edges, all drawn) | `adk-core/src/edit.rs`, `adk-render/src/svg.rs` |
 | Editing: find, replace, replace all, match case, whole words, select all | done | `dialogs.rs`, `adk-core/src/edit.rs` |

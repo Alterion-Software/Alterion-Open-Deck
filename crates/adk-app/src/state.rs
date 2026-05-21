@@ -1820,6 +1820,28 @@ impl AppState {
         self.reparagraph("Line Spacing", move |p| p.set_line_spacing(multiple));
     }
 
+    /// Columns: the text of the selected shapes in `n` columns, a quarter
+    /// inch apart.
+    pub fn set_columns(&mut self, n: u8) {
+        self.change_selected("Columns", move |shape| {
+            if let Some(body) = shape.text_or_new() {
+                let e = body.body.xml.get_or_insert_with(|| adk_core::xml::Element::new("a:bodyPr"));
+                e.put_attr("numCol", (n > 1).then(|| n.to_string()));
+                e.put_attr("spcCol", (n > 1).then(|| "228600".to_string()));
+            }
+        });
+    }
+
+    /// Text Direction: `horz`, `vert` (turned 90 degrees) or `vert270`.
+    pub fn set_text_direction(&mut self, vert: &str) {
+        let vert = (vert != "horz").then(|| vert.to_string());
+        self.change_selected("Text Direction", move |shape| {
+            if let Some(body) = shape.text_or_new() {
+                body.body.vertical.clone_from(&vert);
+            }
+        });
+    }
+
     pub fn set_anchor(&mut self, anchor: adk_core::text::Anchor) {
         self.change_selected("Align Text", move |shape| {
             if let Some(body) = shape.text_or_new() {

@@ -606,11 +606,58 @@ impl<'a> Writer<'a> {
 
     /// Draw a text body in a rectangle (x, y, w, h), EMU.
     fn text(&mut self, body: &TextBody, shape: &Shape, ancestors: &[&Shape], rect: (f64, f64, f64, f64), master_level: bool, style: Option<&ShapeStyle>) {
-        let laid = self.laid(body, shape, ancestors, rect, master_level, style);
         let props = resolve::body_props(shape, ancestors);
-        let [l, t, _, _] = insets(&props);
+        // Text direction: rotated a quarter turn, laid out in the turned box.
+        let turn = match props.vertical.as_deref() {
+            Some("vert" | "eaVert" | "mongolianVert" | "wordArtVertRtl") => 90,
+            Some("vert270") => 270,
+            _ => 0,
+        };
+        let rect = if turn != 0 {
+            let _ = match turn {
+                90 => write!(self.out, r#"<g transform="translate({} {}) rotate(90)">"#, f(rect.0 + rect.2), f(rect.1)),
+                _ => write!(self.out, r#"<g transform="translate({} {}) rotate(-90)">"#, f(rect.0), f(rect.1 + rect.3)),
+            };
+            (0.0, 0.0, rect.3, rect.2)
+        } else {
+            rect
+        };
+        let [l, t, r, _] = insets(&props);
         let (ox, oy) = (rect.0 + l, rect.1 + t);
-        self.draw_laid(&laid, ox, oy);
+        let body_xml = props.xml.as_ref();
+        let columns = body_xml.and_then(|e| e.attr_i64("numCol")).unwrap_or(1).clamp(1, 16) as usize;
+        if columns > 1 {
+            // Columns: lay out at one column's width, then pour the lines into
+            // the columns, each as tall as the box.
+            let gap = body_xml.and_then(|e| e.attr_i64("spcCol")).unwrap_or(0) as f64;
+            let inner = (rect.2 - l - r).max(PT);
+            let width = ((inner - gap * (columns - 1) as f64) / columns as f64).max(PT);
+            let laid = self.laid(body, shape, ancestors, (rect.0, rect.1, width + l + r, rect.3), master_level, style);
+            let height = (rect.3 - t - insets(&props)[3]).max(PT);
+            let mut column = 0usize;
+            let mut start = 0.0;
+            let mut parts: Vec<Laid> = vec![Laid { offset: 0.0, ..Laid::default() }];
+            for line in &laid.lines {
+                if line.top + line.height - start > height + 1.0 && column + 1 < columns && !parts[column].lines.is_empty() {
+                    column += 1;
+                    start = line.top;
+                    parts.push(Laid { offset: 0.0, ..Laid::default() });
+                }
+                let mut moved = line.clone();
+                moved.top -= start;
+                moved.baseline -= start;
+                parts[column].lines.push(moved);
+            }
+            for (i, part) in parts.iter().enumerate() {
+                self.draw_laid(part, ox + i as f64 * (width + gap), oy);
+            }
+        } else {
+            let laid = self.laid(body, shape, ancestors, rect, master_level, style);
+            self.draw_laid(&laid, ox, oy);
+        }
+        if turn != 0 {
+            self.out.push_str("</g>");
+        }
     }
 
     /// Lay out a shape's text as it is drawn, for the canvas's caret too.
@@ -1184,6 +1231,25 @@ mod tests {
         let (cut, (_, _, w, _)) = shapes(&pres, 0, &[50], 96.0).unwrap();
         assert!(w > 914_400);
         crate::raster::draw(&cut).expect("draws alone");
+    }
+
+
+    #[test]
+    fn columns_and_turned_text_draw() {
+        let mut pres = adk_core::templates::blank(&adk_core::theme::BUILT_IN[0]);
+        let s = pres.slide_mut(0).unwrap();
+        let body = s.tree[1].text_or_new().unwrap();
+        body.set_plain_text(&"Line of text\n".repeat(40));
+        let e = body.body.xml.get_or_insert_with(|| Element::new("a:bodyPr"));
+        e.set_attr("numCol", "2");
+        let (two, _) = slide(&pres, 0, &Options::default()).unwrap();
+        usvg::Tree::from_str(&two, &usvg::Options::default()).expect("valid svg");
+        let s = pres.slide_mut(0).unwrap();
+        s.tree[0].text_or_new().unwrap().set_plain_text("Up the side");
+        s.tree[0].text_or_new().unwrap().body.vertical = Some("vert270".into());
+        let (turned, _) = slide(&pres, 0, &Options::default()).unwrap();
+        assert!(turned.contains("rotate(-90)"));
+        usvg::Tree::from_str(&turned, &usvg::Options::default()).expect("valid svg");
     }
 
 }

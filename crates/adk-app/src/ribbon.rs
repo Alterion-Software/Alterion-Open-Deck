@@ -385,6 +385,30 @@ impl Ribbon {
                 align_button("para-justify", "align-justify", "Justify (Ctrl+J)", Align::Justify, Action::Justify),
                 separator(),
                 k.menu(
+                    ("para-direction", "shape-text"), "", SMALL,
+                    vec![
+                        MenuOption::new("shape-text", "Horizontal", "horz"),
+                        MenuOption::new("shape-text", "Rotate all text 90\u{b0}", "vert"),
+                        MenuOption::new("shape-text", "Rotate all text 270\u{b0}", "vert270"),
+                    ],
+                    |shared, value, _, cx| shared.state.edit(cx, |s| s.set_text_direction(value)),
+                    cx,
+                ),
+                k.menu(
+                    ("para-columns", "layout"), "", SMALL,
+                    vec![
+                        MenuOption::new("layout", "One Column", "1"),
+                        MenuOption::new("layout", "Two Columns", "2"),
+                        MenuOption::new("layout", "Three Columns", "3"),
+                    ],
+                    |shared, value, _, cx| {
+                        if let Ok(n) = value.parse() {
+                            shared.state.edit(cx, |s| s.set_columns(n))
+                        }
+                    },
+                    cx,
+                ),
+                k.menu(
                     ("para-anchor", "align-middle"), "", SMALL,
                     vec![
                         MenuOption::new("align-top", "Top", "t"),
