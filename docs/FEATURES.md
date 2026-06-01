@@ -50,7 +50,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Clipboard: cut, copy, paste shapes (pictures re-linked on paste), text, pictures from other programs | done | `state.rs`, `workspace.rs` |
 | Clipboard: paste special, format painter | done (Paste Special: destination theme, picture, text only; Format Painter carries run look, fill and outline) | `adk-app/src/state.rs` |
 | Slides: new slide from layout, duplicate, delete, layout, reset | done | `ribbon.rs`, `state.rs` |
-| Slides: sections | missing | `adk-core/src/sections.rs` (reads only) |
+| Slides: sections | done (add, rename, remove with or without slides, move up and down; headings in the strip and sorter; written from the model) | `adk-core/src/sections.rs` |
 | Font: family, size, grow/shrink, bold, italic, underline, strike, colour, clear formatting | done | `ribbon.rs`, `state.rs`, `adk-core/src/typing.rs` |
 | Font: character spacing, case, highlight, shadow | done | `adk-core/src/text.rs`, `typing.rs` (`change_case`) |
 | Paragraph: align, bullets, numbering, list level, line spacing, vertical alignment | done | `ribbon.rs`, `adk-core/src/edit.rs` |

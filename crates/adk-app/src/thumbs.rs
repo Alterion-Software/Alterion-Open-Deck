@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use alterion_shell::theme::ActiveTheme;
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, ScrollHandle, Window, canvas, div, img,
+    AnyElement, App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, Pixels, ScrollHandle, Window, canvas, div, img,
     prelude::*, px,
 };
 
@@ -178,7 +178,17 @@ impl Render for Thumbs {
         self.cache.trim(count);
         if self.shown_slide != current {
             self.shown_slide = current;
-            self.scroll.scroll_to_item(current);
+            // Section headings are children of the list too.
+            let headings = {
+                let s = self.state().read(cx);
+                if s.pres.sections.is_empty() {
+                    0
+                } else {
+                    let owner = adk_core::sections::owners(&s.pres);
+                    (0..=current.min(owner.len().saturating_sub(1))).filter(|i| *i == 0 || owner[*i] != owner[*i - 1]).count()
+                }
+            };
+            self.scroll.scroll_to_item(current + headings);
         }
         let width = if sorter { TILE_W } else { STRIP_W - 46.0 };
         let device = (width * window.scale_factor()).round() as u32;
@@ -187,10 +197,48 @@ impl Render for Thumbs {
             crate::pictures::height_for(&s.pres, f64::from(width)) as f32
         };
 
-        let mut tiles = Vec::new();
+        let mut tiles: Vec<AnyElement> = Vec::new();
         let positions = self.tiles.clone();
         positions.set(Vec::new());
+        // Where each section starts, with its name and how many slides it holds.
+        let section_starts: Vec<Option<(usize, String, usize)>> = {
+            let s = self.state().read(cx);
+            let owner = adk_core::sections::owners(&s.pres);
+            (0..count)
+                .map(|i| {
+                    let o = *owner.get(i)?;
+                    (!s.pres.sections.is_empty() && (i == 0 || owner.get(i - 1) != Some(&o)))
+                        .then(|| (o, s.pres.sections.get(o).map(|x| x.name.clone()).unwrap_or_default(), owner.iter().filter(|x| **x == o).count()))
+                })
+                .collect()
+        };
         for i in 0..count {
+            if let Some(Some((index, name, slides))) = section_starts.get(i).cloned() {
+                let state = self.state().clone();
+                tiles.push(
+                    div()
+                        .id(("section", index))
+                        .when(sorter, |d| d.w_full())
+                        .px(px(8.0))
+                        .pt(px(8.0))
+                        .pb(px(2.0))
+                        .flex()
+                        .gap(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(c.ink_soft)
+                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(name))
+                        .child(div().text_color(c.ink_faint).child(format!("({slides})")))
+                        .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                            let (x, y) = (f64::from(f32::from(event.position.x)), f64::from(f32::from(event.position.y)));
+                            state.edit(cx, |s| {
+                                s.go_to_slide(i);
+                                s.context_menu = Some(ContextMenu::Thumb { x, y, slide: i });
+                            });
+                            cx.stop_propagation();
+                        })
+                        .into_any_element(),
+                );
+            }
             let image = {
                 let s = self.shared.state.read(cx);
                 self.cache.get(&s.pres, i, device)
@@ -279,7 +327,7 @@ impl Render for Thumbs {
                     .absolute()
                     .size_full(),
                 );
-            tiles.push(tile);
+            tiles.push(tile.into_any_element());
         }
 
         let this_move = cx.entity().downgrade();

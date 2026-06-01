@@ -102,7 +102,7 @@ fn thumb_items(shared: &Shared, slide: usize, cx: &App) -> Vec<MenuItem> {
     let s = shared.state.read(cx);
     let hidden = s.pres.slide(slide).is_some_and(|sl| sl.hidden);
     let count = s.pres.slides.len();
-    vec![
+    let mut items = vec![
         action(shared, "Cut", "cut", Action::Cut),
         action(shared, "Copy", "copy", Action::Copy),
         action(shared, "Paste", "paste", Action::Paste),
@@ -123,9 +123,27 @@ fn thumb_items(shared: &Shared, slide: usize, cx: &App) -> Vec<MenuItem> {
             }
         }),
         MenuItem::separator(),
+        change(shared, "Add Section", "plus", move |s| s.add_section(slide)),
+    ];
+    let section = (!s.pres.sections.is_empty()).then(|| adk_core::sections::owners(&s.pres).get(slide).copied()).flatten();
+    if let Some(index) = section {
+        let sections = s.pres.sections.len();
+        items.push(change(shared, "Rename Section...", "tag", move |s| s.dialog = Some(Dialog::RenameSection(index))));
+        items.push(change(shared, "Remove Section", "x", move |s| s.remove_section(index, false)));
+        items.push(change(shared, "Remove Section and Slides", "trash", move |s| s.remove_section(index, true)));
+        if index > 0 {
+            items.push(change(shared, "Move Section Up", "caret-up", move |s| s.shift_section(index, true)));
+        }
+        if index + 1 < sections {
+            items.push(change(shared, "Move Section Down", "caret-down", move |s| s.shift_section(index, false)));
+        }
+    }
+    items.extend([
+        MenuItem::separator(),
         change(shared, "Start Show Here", "next-over", move |s| s.start_show(slide)),
         change(shared, "Open in Normal View", "layout", |s| s.view = View::Normal),
-    ]
+    ]);
+    items
 }
 
 impl Render for ContextMenuHost {

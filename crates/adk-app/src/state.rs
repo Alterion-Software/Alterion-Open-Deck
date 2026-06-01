@@ -198,6 +198,7 @@ pub enum Dialog {
     SlideSize,
     AltText,
     ShapeSize,
+    RenameSection(usize),
     Message { title: String, body: String },
 }
 
@@ -811,6 +812,31 @@ impl AppState {
             let _ = p.move_slide(from, to);
         });
         self.go_to_slide(to);
+    }
+
+    // ---- sections ----------------------------------------------------------------
+
+    pub fn add_section(&mut self, at: usize) {
+        let mut made = 0;
+        self.change("Add Section", |p| made = adk_core::sections::add(p, at, "Untitled Section"));
+        self.dialog = Some(Dialog::RenameSection(made));
+    }
+
+    pub fn rename_section(&mut self, index: usize, name: &str) {
+        let name = if name.trim().is_empty() { "Untitled Section" } else { name.trim() };
+        self.change("Rename Section", |p| adk_core::sections::rename(p, index, name));
+    }
+
+    pub fn remove_section(&mut self, index: usize, with_slides: bool) {
+        if with_slides {
+            self.change("Remove Section and Slides", |p| adk_core::sections::remove_with_slides(p, index));
+        } else {
+            self.change("Remove Section", |p| adk_core::sections::remove(p, index));
+        }
+    }
+
+    pub fn shift_section(&mut self, index: usize, up: bool) {
+        self.change("Move Section", |p| adk_core::sections::shift(p, index, up));
     }
 
     pub fn toggle_hidden(&mut self, index: usize) {

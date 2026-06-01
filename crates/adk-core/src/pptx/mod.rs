@@ -72,6 +72,7 @@ fn read_sections(root: &Element) -> Vec<Section> {
         .flat_map(|list| list.children_named("section"))
         .map(|section| Section {
             name: section.attr("name").unwrap_or_default().to_string(),
+            id: section.attr("id").unwrap_or_default().to_string(),
             slide_ids: section
                 .child("sldIdLst")
                 .map(|ids| ids.children_named("sldId").filter_map(|s| s.attr_i64("id")).map(|id| id as u32).collect())
@@ -214,38 +215,50 @@ fn write_main(pres: &Presentation) -> (Element, Rels) {
     (root, rels)
 }
 
-/// Keep `p14:sectionLst` true to the slides: a deleted slide leaves its
-/// section, a new one joins the section of the slide before it, and each
-/// section lists its slides in deck order. PowerPoint repairs a file whose
-/// sections name a slide that is not there.
+/// Write `p14:sectionLst` from the model's sections, each listing its
+/// slides in deck order (see [`crate::sections::owners`]). With no sections
+/// the list goes. PowerPoint repairs a file whose sections name a slide
+/// that is not there.
 fn patch_sections(root: &mut Element, pres: &Presentation) {
-    let Some(list) = root
-        .child_mut("extLst")
-        .and_then(|ext_list| ext_list.elements_mut().find_map(|ext| ext.child_mut("sectionLst")))
-    else {
-        return;
-    };
-    let ids_of = |section: &Element| -> Vec<u32> {
-        section
-            .child("sldIdLst")
-            .map(|l| l.children_named("sldId").filter_map(|s| s.attr_i64("id")).map(|id| id as u32).collect())
-            .unwrap_or_default()
-    };
-    let sections: Vec<Vec<u32>> = list.children_named("section").map(ids_of).collect();
-    if sections.is_empty() {
+    const URI: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
+    const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+    let holds_list = |e: &Element| e.child("sectionLst").is_some();
+    if pres.sections.is_empty() {
+        if let Some(ext_list) = root.child_mut("extLst") {
+            ext_list.children.retain(|n| !matches!(n, Node::Element(e) if holds_list(e)));
+            if ext_list.elements().next().is_none() {
+                root.remove_children(&["extLst"]);
+            }
+        }
         return;
     }
-    let mut owner: Vec<usize> = Vec::with_capacity(pres.slides.len());
-    for slide in &pres.slides {
-        let found = sections.iter().position(|ids| ids.contains(&slide.id));
-        owner.push(found.unwrap_or_else(|| owner.last().copied().unwrap_or(0)));
-    }
-    for (index, section) in list.elements_mut().filter(|e| e.is("section")).enumerate() {
-        let ids_list = section.ensure_child("sldIdLst", &["sldIdLst", "extLst"]);
-        let prefix = ids_list.children_named("sldId").next().map(|e| e.name.clone()).unwrap_or_else(|| "p14:sldId".into());
-        ids_list.children.clear();
+    let owner = crate::sections::owners(pres);
+    let mut list = Element::new("p14:sectionLst").with_attr("xmlns:p14", P14);
+    for (index, section) in pres.sections.iter().enumerate() {
+        let mut ids = Element::new("p14:sldIdLst");
         for (slide, _) in pres.slides.iter().zip(&owner).filter(|(_, o)| **o == index) {
-            ids_list.children.push(Node::Element(Element::new(prefix.clone()).with_attr("id", slide.id.to_string())));
+            ids.children.push(Node::Element(Element::new("p14:sldId").with_attr("id", slide.id.to_string())));
+        }
+        let mut e = Element::new("p14:section").with_attr("name", section.name.clone());
+        if !section.id.is_empty() {
+            e.set_attr("id", section.id.clone());
+        }
+        e.children.push(Node::Element(ids));
+        list.children.push(Node::Element(e));
+    }
+    let ext_list = root.ensure_child("extLst", &["extLst"]);
+    let prefix = ext_list.elements().next().map(|e| e.name.split(':').next().unwrap_or("p").to_string()).unwrap_or_else(|| "p".into());
+    let at = ext_list.elements().position(holds_list);
+    match at {
+        Some(i) => {
+            let ext = ext_list.elements_mut().nth(i).expect("found above");
+            ext.children.retain(|n| !matches!(n, Node::Element(e) if e.is("sectionLst")));
+            ext.children.push(Node::Element(list));
+        }
+        None => {
+            let mut ext = Element::new(format!("{prefix}:ext")).with_attr("uri", URI);
+            ext.children.push(Node::Element(list));
+            ext_list.children.push(Node::Element(ext));
         }
     }
 }

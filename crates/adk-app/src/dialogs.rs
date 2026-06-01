@@ -125,6 +125,10 @@ impl DialogHost {
                 let now = self.shared.state.read(cx).current_link();
                 Form::One { input: self.input("https://", now, window, cx), error: None }
             }
+            Dialog::RenameSection(index) => {
+                let now = self.shared.state.read(cx).pres.sections.get(*index).map(|x| x.name.clone()).unwrap_or_default();
+                Form::One { input: self.input("Section name", now, window, cx), error: None }
+            }
             Dialog::AltText => {
                 let now = self.shared.state.read(cx).selected_shapes().first().and_then(|s| s.nv()).and_then(|nv| nv.descr.clone()).unwrap_or_default();
                 Form::One { input: self.input("Describe the picture or shape for someone who cannot see it", now, window, cx), error: None }
@@ -204,6 +208,7 @@ impl DialogHost {
             Dialog::InsertTable => self.apply_table(window, cx),
             Dialog::InsertLink => self.apply_one(window, cx, |s, text| s.set_link(text)),
             Dialog::AltText => self.apply_one(window, cx, |s, text| s.set_alt_text(text)),
+            Dialog::RenameSection(index) => self.apply_one(window, cx, move |s, text| s.rename_section(index, text)),
             Dialog::HeaderFooter => self.apply_header_footer(true, window, cx),
             Dialog::SlideSize => self.apply_slide_size(window, cx),
             Dialog::ShapeSize => self.apply_shape_size(window, cx),
@@ -289,6 +294,7 @@ impl DialogHost {
             Dialog::Find { replace } => self.find(*replace, form, cx),
             Dialog::InsertTable => self.two_fields("Insert Table", ("Number of columns", "Number of rows"), form, cx),
             Dialog::InsertLink => self.one_field("Insert Link", "Address", "Typed with nothing selected, the link goes on the whole text of the selected shapes. An empty address takes the link off.", form, cx),
+            Dialog::RenameSection(_) => self.one_field("Rename Section", "Section name", "The name shows above the section's slides and in the outline.", form, cx),
             Dialog::AltText => self.one_field("Alt Text", "Description", "Read out by screen readers in place of the shape, and written into the file.", form, cx),
             Dialog::HeaderFooter => self.header_footer(form, cx),
             Dialog::SlideSize => self.slide_size(form, cx),
@@ -721,7 +727,7 @@ impl DialogHost {
         Shape::new(title, 360.0, body).spacer().foot(self.cancel_button(cx)).foot(self.ok_button("OK", cx))
     }
 
-    fn apply_one(&mut self, window: &mut Window, cx: &mut Context<Self>, f: fn(&mut AppState, &str)) {
+    fn apply_one(&mut self, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut AppState, &str)) {
         let text = self.texts(cx).into_iter().next().unwrap_or_default();
         self.shared.state.edit(cx, |s| f(s, &text));
         self.dismiss(window, cx);
