@@ -15,7 +15,13 @@ use gpui::RenderImage;
 /// Draw slide `index` `width` device pixels wide. `editing` adds the
 /// prompts and dashed edges of empty placeholders.
 pub fn slide(pres: &Presentation, index: usize, width: f64, editing: bool) -> Option<(Arc<RenderImage>, Vec<Placed>)> {
-    let opts = Options { width: Some(width.max(8.0)), editing, ..Options::default() };
+    slide_without(pres, index, width, editing, Vec::new())
+}
+
+/// A slide drawn without some of its shapes (the animated ones, which the
+/// show draws on their own).
+pub fn slide_without(pres: &Presentation, index: usize, width: f64, editing: bool, hide: Vec<u32>) -> Option<(Arc<RenderImage>, Vec<Placed>)> {
+    let opts = Options { width: Some(width.max(8.0)), editing, hide, ..Options::default() };
     let (svg, placed) = adk_render::svg::slide(pres, index, &opts)?;
     Some((image_of(&svg)?, placed))
 }

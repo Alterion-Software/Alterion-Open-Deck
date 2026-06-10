@@ -44,17 +44,33 @@ fn canvas_items(shared: &Shared, cx: &App) -> Vec<MenuItem> {
     let s = shared.state.read(cx);
     let typing = s.editing.is_some();
     let shapes = s.selected.len();
-    let mut items = vec![
+    let mut items = Vec::new();
+    // A misspelled word under the caret: its suggestions first.
+    if let Some((a, b, word, suggestions)) = s.misspelling_at_caret() {
+        if suggestions.is_empty() {
+            items.push(MenuItem::new("(no suggestions)".to_string()).icon("info-circle".to_string()));
+        }
+        for suggestion in suggestions {
+            let with = suggestion.clone();
+            items.push(change(shared, &suggestion, "check", move |s| s.correct_word(a, b, &with)));
+        }
+        let (w1, w2) = (word.clone(), word.clone());
+        items.push(change(shared, "Ignore All", "eye-off", move |s| s.ignore_word(&w1)));
+        items.push(change(shared, "Add to Dictionary", "plus", move |s| s.add_word(&w2)));
+        items.push(MenuItem::separator());
+    }
+    items.extend([
         action(shared, "Cut", "cut", Action::Cut),
         action(shared, "Copy", "copy", Action::Copy),
         action(shared, "Paste", "paste", Action::Paste),
-    ];
+    ]);
     if typing {
         items.push(MenuItem::separator());
         items.push(change(shared, "Font: Bold", "bold", |s| s.toggle_bold()));
         items.push(change(shared, "Font: Italic", "italic", |s| s.toggle_italic()));
         items.push(action(shared, "Link...", "link", Action::InsertLink));
         items.push(action(shared, "Select All", "select-all", Action::SelectAll));
+        items.push(change(shared, "New Comment", "notes", |s| s.dialog = Some(Dialog::Comment(None))));
         return items;
     }
     if shapes == 0 {
@@ -62,6 +78,7 @@ fn canvas_items(shared: &Shared, cx: &App) -> Vec<MenuItem> {
         items.push(change(shared, "New Slide", "plus", |s| s.new_slide(None)));
         items.push(change(shared, "Format Background...", "fill-color", |s| s.tab = crate::state::RibbonTab::Design));
         items.push(action(shared, "Select All", "select-all", Action::SelectAll));
+        items.push(change(shared, "New Comment", "notes", |s| s.dialog = Some(Dialog::Comment(None))));
         return items;
     }
     items.push(action(shared, "Duplicate", "copy", Action::Duplicate));

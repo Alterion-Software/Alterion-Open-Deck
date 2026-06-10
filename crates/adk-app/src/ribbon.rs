@@ -629,10 +629,169 @@ impl Ribbon {
             ),
             k.group(
                 "Set Up",
-                vec![k.big("show-hide", if hidden { "eye" } else { "eye-off" }, if hidden { "Unhide Slide" } else { "Hide Slide" }, true, act(|s| {
-                    let i = s.slide;
-                    s.toggle_hidden(i)
+                vec![
+                    k.big("show-hide", if hidden { "eye" } else { "eye-off" }, if hidden { "Unhide Slide" } else { "Hide Slide" }, true, act(|s| {
+                        let i = s.slide;
+                        s.toggle_hidden(i)
+                    }), cx),
+                    k.big("show-rehearse", "history", "Rehearse Timings", true, act(|s| s.rehearse()), cx),
+                ],
+            ),
+            k.group(
+                "Monitors",
+                vec![k.big("show-presenter", "notes", "Presenter View", true, act(|s| {
+                    let from = s.slide;
+                    s.start_show_as(from, crate::state::ShowMode::Presenter)
                 }), cx)],
+            ),
+        ]
+    }
+
+    fn animations_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use adk_core::timing::{Class, Preset, Start};
+        let (seq, focused, selected) = {
+            let s = k.host.state.read(cx);
+            (s.animations(), s.focused_animation(), !s.selected.is_empty())
+        };
+        let cx: &App = cx;
+        let effect = focused.and_then(|i| seq.get(i).cloned());
+        let gallery = |id: &'static str, glyph: &'static str, label: &'static str, class: Class, list: &[Preset]| {
+            k.menu(
+                (id, glyph), label, LARGE.enabled(selected),
+                list.iter().map(|p| MenuOption::new(glyph, p.label(), p.label())).collect(),
+                move |shared, value, _, cx| {
+                    if let Some(p) = Preset::by_label(class, value) {
+                        shared.state.edit(cx, |s| s.add_animation(p))
+                    }
+                },
+                cx,
+            )
+        };
+        let names: Vec<MenuOption> = {
+            let s = k.host.state.read(cx);
+            seq.iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let name = s.current().and_then(|sl| sl.shape(e.shape)).and_then(|sh| sh.nv()).map(|nv| nv.name.clone()).unwrap_or_else(|| format!("Shape {}", e.shape));
+                    let class = match e.preset.class() {
+                        Class::Entrance => "Entrance",
+                        Class::Emphasis => "Emphasis",
+                        Class::Exit => "Exit",
+                    };
+                    MenuOption::new("next-over", &format!("{}. {} {}: {} ({})", i + 1, class, e.preset.label(), name, e.start.label()), &i.to_string()).checked(Some(i) == focused)
+                })
+                .collect()
+        };
+        let mut order = names.clone();
+        if !order.is_empty() {
+            order.push(MenuOption::separator());
+            order.push(MenuOption::new("trash", "Remove the Picked Effect", "remove"));
+            order.push(MenuOption::new("trash", "Remove All on This Slide", "all"));
+        }
+        vec![
+            k.group("Preview", vec![k.big("anim-preview", "next-over", "Preview", !seq.is_empty(), act(|s| {
+                let i = s.slide;
+                s.start_show_as(i, crate::state::ShowMode::Reading)
+            }), cx)]),
+            k.group(
+                "Animation",
+                vec![
+                    gallery("anim-entrance", "plus", "Entrance", Class::Entrance, &Preset::ENTRANCE),
+                    gallery("anim-emphasis", "palette", "Emphasis", Class::Emphasis, &Preset::EMPHASIS),
+                    gallery("anim-exit", "x", "Exit", Class::Exit, &Preset::EXIT),
+                ],
+            ),
+            k.group(
+                "Advanced Animation",
+                vec![k.menu(
+                    ("anim-pane", "outline-number"), format!("Animation Order ({})", seq.len()), LARGE.enabled(!seq.is_empty()),
+                    order,
+                    |shared, value, _, cx| shared.state.edit(cx, |s| match value {
+                        "remove" => s.remove_animation(None),
+                        "all" => {
+                            let n = s.animations().len();
+                            for _ in 0..n {
+                                s.remove_animation(Some(0));
+                            }
+                        }
+                        v => s.anim_focus = v.parse().ok(),
+                    }),
+                    cx,
+                )],
+            ),
+            k.group(
+                "Timing",
+                vec![
+                    col(vec![
+                        k.menu(
+                            ("anim-start", "caret-right"), format!("Start: {}", effect.as_ref().map_or("", |e| e.start.label())), SMALL.enabled(effect.is_some()),
+                            [Start::OnClick, Start::WithPrevious, Start::AfterPrevious].iter().map(|st| MenuOption::new("caret-right", st.label(), st.label())).collect(),
+                            |shared, value, _, cx| {
+                                let start = match value {
+                                    "With Previous" => Start::WithPrevious,
+                                    "After Previous" => Start::AfterPrevious,
+                                    _ => Start::OnClick,
+                                };
+                                shared.state.edit(cx, |s| s.change_focused_animation("Animation Start", |e| e.start = start))
+                            },
+                            cx,
+                        ),
+                        k.menu(
+                            ("anim-duration", "history"), format!("Duration: {:.2} s", effect.as_ref().map_or(0.0, |e| f64::from(e.duration_ms) / 1000.0)), SMALL.enabled(effect.is_some()),
+                            ["0.25", "0.5", "0.75", "1.0", "1.5", "2.0", "3.0", "5.0"].iter().map(|v| MenuOption::new("history", &format!("{v} s"), v)).collect(),
+                            |shared, value, _, cx| {
+                                if let Ok(sec) = value.parse::<f64>() {
+                                    shared.state.edit(cx, |s| s.change_focused_animation("Animation Duration", |e| e.duration_ms = (sec * 1000.0) as u32))
+                                }
+                            },
+                            cx,
+                        ),
+                        k.menu(
+                            ("anim-delay", "history"), format!("Delay: {:.2} s", effect.as_ref().map_or(0.0, |e| f64::from(e.delay_ms) / 1000.0)), SMALL.enabled(effect.is_some()),
+                            ["0", "0.25", "0.5", "1.0", "2.0", "5.0"].iter().map(|v| MenuOption::new("history", &format!("{v} s"), v)).collect(),
+                            |shared, value, _, cx| {
+                                if let Ok(sec) = value.parse::<f64>() {
+                                    shared.state.edit(cx, |s| s.change_focused_animation("Animation Delay", |e| e.delay_ms = (sec * 1000.0) as u32))
+                                }
+                            },
+                            cx,
+                        ),
+                    ]),
+                    col(vec![
+                        k.small("anim-earlier", "caret-up", "Move Earlier", effect.is_some(), act(|s| s.move_animation(true)), cx),
+                        k.small("anim-later", "caret-down", "Move Later", effect.is_some(), act(|s| s.move_animation(false)), cx),
+                        k.small("anim-remove", "trash", "Remove", effect.is_some(), act(|s| s.remove_animation(None)), cx),
+                    ]),
+                ],
+            ),
+        ]
+    }
+
+    fn review_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let (checking, comments, show_comments) = {
+            let s = k.host.state.read(cx);
+            (s.prefs.check_spelling, s.comments().len(), s.show_comments)
+        };
+        let cx: &App = cx;
+        vec![
+            k.group(
+                "Proofing",
+                vec![
+                    k.big("review-spelling", "check", "Spelling", true, act(|s| s.next_misspelling()), cx),
+                    col(vec![k.check("review-as-you-type", "Check as You Type", checking, act(|s| s.prefs.check_spelling = !s.prefs.check_spelling), cx)]),
+                ],
+            ),
+            k.group(
+                "Comments",
+                vec![
+                    k.big("review-new-comment", "plus", "New Comment", true, act(|s| s.dialog = Some(Dialog::Comment(None))), cx),
+                    col(vec![
+                        k.small("review-delete-comment", "trash", "Delete", comments > 0, act(|s| s.delete_comment(None)), cx),
+                        k.small("review-previous-comment", "caret-up", "Previous", true, act(|s| s.step_comment(false)), cx),
+                        k.small("review-next-comment", "caret-down", "Next", true, act(|s| s.step_comment(true)), cx),
+                    ]),
+                    k.big("review-show-comments", "notes", if show_comments { "Show Comments (on)" } else { "Show Comments" }, true, act(|s| s.show_comments = !s.show_comments), cx),
+                ],
             ),
         ]
     }
@@ -651,6 +810,18 @@ impl Ribbon {
                     k.big("view-sorter", "arrange-all", "Slide Sorter", true, act(|s| {
                         s.commit_typing();
                         s.view = View::Sorter
+                    }), cx),
+                    k.big("view-outline", "outline", if view == View::Outline { "Outline View (on)" } else { "Outline View" }, true, act(|s| {
+                        s.commit_typing();
+                        s.view = View::Outline
+                    }), cx),
+                    k.big("view-notes-page", "notes", if view == View::NotesPage { "Notes Page (on)" } else { "Notes Page" }, true, act(|s| {
+                        s.commit_typing();
+                        s.view = View::NotesPage
+                    }), cx),
+                    k.big("view-reading", "eye", "Reading View", true, act(|s| {
+                        let from = s.slide;
+                        s.start_show_as(from, crate::state::ShowMode::Reading)
                     }), cx),
                 ],
             ),
@@ -1006,6 +1177,8 @@ impl RibbonView for Ribbon {
             RibbonTab::Insert => self.insert_tab(k, cx),
             RibbonTab::Design => self.design_tab(k, cx),
             RibbonTab::Transitions => self.transitions_tab(k, cx),
+            RibbonTab::Animations => self.animations_tab(k, cx),
+            RibbonTab::Review => self.review_tab(k, cx),
             RibbonTab::SlideShow => self.show_tab(k, cx),
             RibbonTab::View => self.view_tab(k, cx),
             RibbonTab::Help => self.help_tab(k, cx),

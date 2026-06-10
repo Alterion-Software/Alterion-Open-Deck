@@ -75,6 +75,26 @@ pub fn write(root: &mut Element, transition: Option<&Transition>) {
         }
         e.children.push(crate::xml::Node::Element(effect));
     }
+    // Morph is a 2015 effect: in `mc:AlternateContent`, with a fade for
+    // readers that do not know it.
+    if t.kind.starts_with("p159:") {
+        let mut fallback_t = e.clone();
+        fallback_t.children.clear();
+        fallback_t.children.push(crate::xml::Node::Element(Element::new("p:fade")));
+        if let Some(crate::xml::Node::Element(effect)) = e.children.iter_mut().find(|n| matches!(n, crate::xml::Node::Element(x) if x.name.starts_with("p159:"))) {
+            effect.set_attr("option", "byObject");
+        }
+        let mut choice = Element::new("mc:Choice")
+            .with_attr("xmlns:p159", "http://schemas.microsoft.com/office/powerpoint/2015/09/main")
+            .with_attr("Requires", "p159");
+        choice.children.push(crate::xml::Node::Element(e));
+        let mut fallback = Element::new("mc:Fallback");
+        fallback.children.push(crate::xml::Node::Element(fallback_t));
+        let mut alt = Element::new("mc:AlternateContent").with_attr("xmlns:mc", "http://schemas.openxmlformats.org/markup-compatibility/2006");
+        alt.children.push(crate::xml::Node::Element(choice));
+        alt.children.push(crate::xml::Node::Element(fallback));
+        e = alt;
+    }
     // After `p:cSld` and `p:clrMapOvr`, before `p:timing` and `p:extLst`.
     let at = root
         .children
@@ -82,4 +102,19 @@ pub fn write(root: &mut Element, transition: Option<&Transition>) {
         .position(|n| matches!(n, crate::xml::Node::Element(c) if c.is("timing") || c.is("extLst")))
         .unwrap_or(root.children.len());
     root.children.insert(at, crate::xml::Node::Element(e));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn morph_is_written_with_a_fallback_and_read_back() {
+        let mut root = Element::new("p:sld");
+        root.children.push(crate::xml::Node::Element(Element::new("p:cSld")));
+        let t = Transition { kind: "p159:morph".into(), duration_ms: Some(1000), on_click: true, after_ms: None, dir: None };
+        write(&mut root, Some(&t));
+        assert!(root.child("AlternateContent").is_some());
+        assert_eq!(read(&root).map(|r| r.kind), Some("p159:morph".to_string()));
+    }
 }

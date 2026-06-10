@@ -351,6 +351,22 @@ pub fn effect_of(props: &crate::shape::ShapeProps) -> Effect {
     }
 }
 
+/// The shapes the outline shows for a slide: its title placeholder and its
+/// first body placeholder (or subtitle), by id.
+pub fn outline_shapes(slide: &crate::presentation::Slide) -> (Option<u32>, Option<u32>) {
+    let mut title = None;
+    let mut body = None;
+    for shape in &slide.tree {
+        let (Some(ph), Shape::Sp(_)) = (shape.placeholder(), shape) else { continue };
+        match ph.kind.as_str() {
+            "title" | "ctrTitle" if title.is_none() => title = shape.id(),
+            "body" | "obj" | "subTitle" | "" if body.is_none() => body = shape.id(),
+            _ => {}
+        }
+    }
+    (title, body)
+}
+
 /// The pixel size of a PNG, JPEG or GIF, read from its header.
 pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.starts_with(b"\x89PNG") && bytes.len() >= 24 {

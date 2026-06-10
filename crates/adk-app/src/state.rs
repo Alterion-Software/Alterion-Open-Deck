@@ -27,18 +27,22 @@ pub enum RibbonTab {
     SlideShow,
     View,
     Help,
+    Animations,
+    Review,
     /// The contextual tab, offered while shapes are selected.
     ShapeFormat,
 }
 
 impl RibbonTab {
     /// The tabs the strip always shows, in PowerPoint's order.
-    pub const ORDER: [RibbonTab; 7] = [
+    pub const ORDER: [RibbonTab; 9] = [
         RibbonTab::Home,
         RibbonTab::Insert,
         RibbonTab::Design,
         RibbonTab::Transitions,
+        RibbonTab::Animations,
         RibbonTab::SlideShow,
+        RibbonTab::Review,
         RibbonTab::View,
         RibbonTab::Help,
     ];
@@ -49,6 +53,8 @@ impl RibbonTab {
             RibbonTab::Insert => "Insert",
             RibbonTab::Design => "Design",
             RibbonTab::Transitions => "Transitions",
+            RibbonTab::Animations => "Animations",
+            RibbonTab::Review => "Review",
             RibbonTab::SlideShow => "Slide Show",
             RibbonTab::View => "View",
             RibbonTab::Help => "Help",
@@ -165,6 +171,10 @@ pub enum View {
     Normal,
     /// Every slide as a tile, to reorder and pick from.
     Sorter,
+    /// Every slide's title and body text, to write and reorder words in.
+    Outline,
+    /// The slide over its notes, as the notes page prints.
+    NotesPage,
 }
 
 /// An open right-click menu and the window position it was opened at.
@@ -199,6 +209,8 @@ pub enum Dialog {
     AltText,
     ShapeSize,
     RenameSection(usize),
+    /// A new comment, or the text of comment `n` on the slide.
+    Comment(Option<usize>),
     Message { title: String, body: String },
 }
 
@@ -308,6 +320,35 @@ pub struct Show {
     pub from: Option<usize>,
     /// The slide the show was started from, to go back to after.
     pub editing_slide: usize,
+    /// Full screen, Reading View in the window, or Presenter View.
+    pub mode: ShowMode,
+    /// When the show began, for the presenter's timer.
+    pub started: std::time::Instant,
+    /// Clicks played on this slide's animations, and when the last landed.
+    pub click: usize,
+    pub click_since: std::time::Instant,
+    /// Rehearse Timings: how long each slide was shown, by index.
+    pub rehearsed: Option<Vec<(usize, u32)>>,
+    /// Pen strokes drawn on the slide, in shares of its width and height.
+    pub ink: Vec<Vec<(f32, f32)>>,
+    /// What the pointer does: arrow, pen or laser.
+    pub pointer: Pointer,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    Pen,
+    Laser,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShowMode {
+    #[default]
+    Full,
+    Reading,
+    Presenter,
 }
 
 /// The find bar's state, kept between searches.
@@ -340,6 +381,14 @@ pub struct AppState {
     pub clip: Option<Clip>,
     /// Format Painter: a look picked up, waiting for a click to lay it on.
     pub painter: Option<Painter>,
+    /// Review > Show Comments: the comments pane beside the slide.
+    pub show_comments: bool,
+    /// Words Ignore All was used on, this run.
+    pub ignored_words: std::collections::HashSet<String>,
+    /// The effect picked in the animation list.
+    pub anim_focus: Option<usize>,
+    /// The outline box being typed in, for undo: (slide, title).
+    pub outline_session: Option<(usize, bool)>,
     /// The table cell last typed in or right-clicked: (shape, row, column).
     pub table_focus: Option<(u32, usize, usize)>,
     /// What the picture browser's pick is for.
@@ -431,6 +480,10 @@ impl AppState {
             editing: None,
             clip: None,
             painter: None,
+            show_comments: false,
+            ignored_words: std::collections::HashSet::new(),
+            anim_focus: None,
+            outline_session: None,
             table_focus: None,
             picture_for: PictureFor::Insert,
             zoom: None,
@@ -675,6 +728,7 @@ impl AppState {
         self.history.record(label, before);
         self.generation += 1;
         self.notes_session = None;
+        self.outline_session = None;
         self.keep_in_range();
     }
 
@@ -743,6 +797,7 @@ impl AppState {
     pub fn go_to_slide(&mut self, index: usize) {
         self.commit_typing();
         self.notes_session = None;
+        self.outline_session = None;
         if index < self.pres.slides.len() {
             self.slide = index;
             self.selected.clear();
@@ -814,6 +869,145 @@ impl AppState {
         self.go_to_slide(to);
     }
 
+    // ---- comments --------------------------------------------------------------------
+
+    pub fn comments(&self) -> Vec<adk_core::comments::Comment> {
+        adk_core::comments::of(&self.pres, self.slide)
+    }
+
+    /// Write comment `index` (or a new one) on the current slide, as the
+    /// user, beside the selected shape or at the top left.
+    pub fn put_comment(&mut self, index: Option<usize>, text: &str) {
+        let mut list = self.comments();
+        let author = if self.user_name.trim().is_empty() { "Author".to_string() } else { self.user_name.clone() };
+        let initials = if self.user_initials.trim().is_empty() {
+            author.split_whitespace().filter_map(|w| w.chars().next()).collect::<String>().to_uppercase()
+        } else {
+            self.user_initials.clone()
+        };
+        match index.and_then(|i| list.get_mut(i)) {
+            Some(c) => c.text = text.to_string(),
+            None => {
+                if text.trim().is_empty() {
+                    return;
+                }
+                let (x, y) = self
+                    .selected_shapes()
+                    .first()
+                    .and_then(|s| s.xfrm().copied())
+                    .map_or((127_000, 127_000), |x| (x.off.x.0 + x.ext.cx.0, x.off.y.0));
+                list.push(adk_core::comments::Comment {
+                    author,
+                    initials,
+                    text: text.to_string(),
+                    date: chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.3f").to_string(),
+                    x,
+                    y,
+                });
+            }
+        }
+        let index = self.slide;
+        self.change("Comment", |p| adk_core::comments::set(p, index, &list));
+        self.show_comments = true;
+    }
+
+    /// Delete comment `index`, or the slide's last.
+    pub fn delete_comment(&mut self, index: Option<usize>) {
+        let mut list = self.comments();
+        let Some(i) = index.or(list.len().checked_sub(1)) else { return };
+        if i < list.len() {
+            list.remove(i);
+        }
+        let slide = self.slide;
+        self.change("Delete Comment", |p| adk_core::comments::set(p, slide, &list));
+    }
+
+    /// Go to the next (or previous) slide that has comments.
+    pub fn step_comment(&mut self, forward: bool) {
+        let n = self.pres.slides.len();
+        for k in 1..=n {
+            let i = if forward { (self.slide + k) % n } else { (self.slide + n - k % n) % n };
+            if !adk_core::comments::of(&self.pres, i).is_empty() {
+                self.go_to_slide(i);
+                self.show_comments = true;
+                return;
+            }
+        }
+        self.note("There are no comments in this presentation");
+    }
+
+    // ---- spelling ----------------------------------------------------------------------
+
+    /// The misspelled words of a shape's text, as positions.
+    pub fn misspellings(&self, id: u32) -> Vec<(usize, usize, String)> {
+        if !self.prefs.check_spelling {
+            return Vec::new();
+        }
+        let Some(body) = self.current().and_then(|s| s.shape(id)).and_then(Shape::text) else { return Vec::new() };
+        crate::dictionary::with(|d| adk_core::spelling::in_body(body, d, &self.ignored_words)).unwrap_or_default()
+    }
+
+    /// The misspelled word the caret is in while typing, with suggestions.
+    pub fn misspelling_at_caret(&self) -> Option<(usize, usize, String, Vec<String>)> {
+        let e = self.editing.as_ref()?;
+        let (a, b, word) = self.misspellings(e.shape).into_iter().find(|(a, b, _)| *a <= e.caret && e.caret <= *b)?;
+        let suggestions = crate::dictionary::with(|d| d.suggest(&word, 5)).unwrap_or_default();
+        Some((a, b, word, suggestions))
+    }
+
+    /// Review > Spelling: select the next misspelled word after the caret.
+    pub fn next_misspelling(&mut self) {
+        let Some(found) = crate::dictionary::with(|d| adk_core::spelling::check(&self.pres, d, &self.ignored_words)) else {
+            self.note("No word list was found on this computer to check spelling against");
+            return;
+        };
+        if found.is_empty() {
+            self.note("The spelling check is complete. No misspelled words were found.");
+            return;
+        }
+        let here = (self.slide, self.editing.as_ref().map_or(0, |e| e.caret.max(e.anchor)));
+        let next = found.iter().find(|f| (f.slide, f.start) > (here.0, here.1) || f.slide > here.0).unwrap_or(&found[0]).clone();
+        self.commit_typing();
+        self.slide = next.slide;
+        self.selected = vec![next.shape];
+        self.start_typing(next.shape, Some(next.start));
+        self.move_caret(next.end, true);
+        let suggestions = crate::dictionary::with(|d| d.suggest(&next.word, 3)).unwrap_or_default();
+        self.note(if suggestions.is_empty() {
+            format!("Not in the dictionary: \"{}\". Right-click it to ignore or add it.", next.word)
+        } else {
+            format!("Not in the dictionary: \"{}\". Did you mean {}? Right-click it to change it.", next.word, suggestions.join(", "))
+        });
+    }
+
+    /// Change the misspelled word at the caret to `with`.
+    pub fn correct_word(&mut self, a: usize, b: usize, with: &str) {
+        let Some(id) = self.editing.as_ref().map(|e| e.shape) else { return };
+        self.begin("Spelling");
+        if let Some(body) = self.pres.slide_mut(self.slide).and_then(|s| s.shape_mut(id)).and_then(Shape::text_mut) {
+            typing::delete(body, a, b);
+            typing::insert(body, a, with);
+        }
+        if let Some(e) = self.editing.as_mut() {
+            e.caret = a + with.chars().count();
+            e.anchor = e.caret;
+        }
+        self.generation += 1;
+    }
+
+    pub fn ignore_word(&mut self, word: &str) {
+        self.ignored_words.insert(word.to_lowercase());
+        self.generation += 1;
+    }
+
+    pub fn add_word(&mut self, word: &str) {
+        crate::dictionary::add(word);
+        if !self.prefs.dictionary.iter().any(|w| w.eq_ignore_ascii_case(word)) {
+            self.prefs.dictionary.push(word.to_string());
+        }
+        self.generation += 1;
+    }
+
     // ---- sections ----------------------------------------------------------------
 
     pub fn add_section(&mut self, at: usize) {
@@ -869,6 +1063,27 @@ impl AppState {
 
     /// Notes typed in the notes pane: one undo step per run of typing on
     /// a slide.
+    /// Outline view typing: a slide's title or body text, one undo step per
+    /// stretch of typing in one box.
+    pub fn set_outline_live(&mut self, index: usize, title: bool, text: &str) {
+        let Some(slide) = self.pres.slide(index) else { return };
+        let (t, b) = edit::outline_shapes(slide);
+        let Some(id) = (if title { t } else { b }) else { return };
+        let now = slide.shape(id).and_then(Shape::text).map(TextBody::plain_text).unwrap_or_default();
+        if now == text {
+            return;
+        }
+        let key = (index, title);
+        if self.outline_session != Some(key) {
+            self.begin("Typing");
+            self.outline_session = Some(key);
+        }
+        if let Some(body) = self.pres.slide_mut(index).and_then(|s| s.shape_mut(id)).and_then(Shape::text_or_new) {
+            body.set_plain_text(text);
+        }
+        self.generation += 1;
+    }
+
     pub fn set_notes_live(&mut self, text: &str) {
         if self.current().map(|s| s.notes_text()).as_deref() == Some(text) {
             return;
@@ -2179,13 +2394,32 @@ impl AppState {
     // ---- slide show -----------------------------------------------------------------
 
     pub fn start_show(&mut self, from: usize) {
+        self.start_show_as(from, ShowMode::Full);
+    }
+
+    pub fn start_show_as(&mut self, from: usize, mode: ShowMode) {
         self.commit_typing();
         let from = (from..self.pres.slides.len()).find(|i| !self.pres.slides[*i].hidden).unwrap_or(from);
         if from >= self.pres.slides.len() {
             return;
         }
         self.context_menu = None;
-        self.show = Some(Show { slide: from, black: false, ended: false, since: std::time::Instant::now(), from: None, editing_slide: self.slide });
+        let now = std::time::Instant::now();
+        self.show = Some(Show {
+            slide: from,
+            black: false,
+            ended: false,
+            since: now,
+            from: None,
+            editing_slide: self.slide,
+            mode,
+            started: now,
+            click: 0,
+            click_since: now,
+            rehearsed: None,
+            ink: Vec::new(),
+            pointer: Pointer::Arrow,
+        });
     }
 
     /// The next or previous shown slide; past the last ends the show.
@@ -2205,6 +2439,23 @@ impl AppState {
             }
             return;
         }
+        // The slide's animations take the clicks before the next slide does.
+        let clicks = self.pres.slides.get(show.slide).and_then(|s| s.timing.as_ref()).map_or(0, |t| adk_core::timing::schedule(&t.sequence).1);
+        if forward && show.click < clicks {
+            show.click += 1;
+            show.click_since = std::time::Instant::now();
+            return;
+        }
+        if !forward && show.click > 0 {
+            show.click -= 1;
+            show.click_since = std::time::Instant::now() - std::time::Duration::from_secs(3600);
+            return;
+        }
+        let leaving = (show.slide, show.since.elapsed().as_millis() as u32);
+        if let Some(r) = show.rehearsed.as_mut() {
+            r.push(leaving);
+        }
+        show.ink.clear();
         let mut at = show.slide as i64;
         loop {
             at += if forward { 1 } else { -1 };
@@ -2226,6 +2477,13 @@ impl AppState {
         show.from = Some(show.slide);
         show.slide = at as usize;
         show.since = std::time::Instant::now();
+        show.click_since = show.since;
+        // Going back lands on the slide with its animations played.
+        show.click = if forward {
+            0
+        } else {
+            self.pres.slides.get(at as usize).and_then(|s| s.timing.as_ref()).map_or(0, |t| adk_core::timing::schedule(&t.sequence).1)
+        };
     }
 
     pub fn show_go(&mut self, index: usize) {
@@ -2239,9 +2497,113 @@ impl AppState {
     }
 
     pub fn end_show(&mut self) {
-        if let Some(show) = self.show.take() {
+        if let Some(mut show) = self.show.take() {
             self.slide = show.editing_slide.min(self.pres.slides.len().saturating_sub(1));
+            if let Some(mut times) = show.rehearsed.take() {
+                if !show.ended {
+                    times.push((show.slide, show.since.elapsed().as_millis() as u32));
+                }
+                self.keep_timings(&times);
+            }
         }
+    }
+
+    /// Rehearse Timings: start the show with a clock on each slide.
+    pub fn rehearse(&mut self) {
+        self.start_show(0);
+        if let Some(show) = self.show.as_mut() {
+            show.rehearsed = Some(Vec::new());
+        }
+    }
+
+    /// Keep rehearsed times: each slide moves on by itself after the time it
+    /// was shown for, rounded to the second.
+    fn keep_timings(&mut self, times: &[(usize, u32)]) {
+        let times = times.to_vec();
+        self.change("Rehearse Timings", |p| {
+            for (index, ms) in &times {
+                if let Some(slide) = p.slide_mut(*index) {
+                    let mut t = slide.transition.clone().unwrap_or(Transition { on_click: true, ..Transition::default() });
+                    t.after_ms = Some((ms + 500) / 1000 * 1000);
+                    slide.transition = Some(t);
+                }
+            }
+        });
+        let total: u32 = times.iter().map(|(_, ms)| ms).sum();
+        self.note(format!("Timings kept: {} slides, {}:{:02} in all", times.len(), total / 60_000, total / 1000 % 60));
+    }
+
+    // ---- animations ------------------------------------------------------------------
+
+    /// The current slide's effects, in order.
+    pub fn animations(&self) -> Vec<adk_core::timing::Effect> {
+        self.current().and_then(|s| s.timing.as_ref()).map(|t| t.sequence.clone()).unwrap_or_default()
+    }
+
+    fn change_animations(&mut self, label: &str, f: impl FnOnce(&mut Vec<adk_core::timing::Effect>)) {
+        let index = self.slide;
+        self.change(label, |p| {
+            if let Some(slide) = p.slide_mut(index) {
+                let mut timing = slide.timing.clone().unwrap_or_default();
+                f(&mut timing.sequence);
+                timing.effects = timing.sequence.len();
+                slide.timing = (!timing.sequence.is_empty()).then_some(timing);
+            }
+        });
+    }
+
+    /// Add an effect to each selected shape, at the end of the sequence.
+    pub fn add_animation(&mut self, preset: adk_core::timing::Preset) {
+        let ids = self.selected.clone();
+        if ids.is_empty() {
+            self.note("Select a shape to animate");
+            return;
+        }
+        self.change_animations("Add Animation", |seq| {
+            for (i, id) in ids.iter().enumerate() {
+                let mut e = adk_core::timing::Effect::new(*id, preset);
+                if i > 0 {
+                    e.start = adk_core::timing::Start::WithPrevious;
+                }
+                seq.push(e);
+            }
+        });
+        self.anim_focus = Some(self.animations().len() - 1);
+    }
+
+    /// The effect the Timing group changes: the one picked, else the selected
+    /// shape's last.
+    pub fn focused_animation(&self) -> Option<usize> {
+        let seq = self.animations();
+        if let Some(i) = self.anim_focus.filter(|i| *i < seq.len()) {
+            return Some(i);
+        }
+        let id = self.selected.first()?;
+        seq.iter().rposition(|e| e.shape == *id)
+    }
+
+    pub fn change_focused_animation(&mut self, label: &str, f: impl FnOnce(&mut adk_core::timing::Effect)) {
+        let Some(i) = self.focused_animation() else { return };
+        self.change_animations(label, |seq| f(&mut seq[i]));
+    }
+
+    pub fn move_animation(&mut self, earlier: bool) {
+        let Some(i) = self.focused_animation() else { return };
+        let len = self.animations().len();
+        let j = if earlier { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < len) };
+        let Some(j) = j else { return };
+        self.change_animations(if earlier { "Move Earlier" } else { "Move Later" }, |seq| seq.swap(i, j));
+        self.anim_focus = Some(j);
+    }
+
+    pub fn remove_animation(&mut self, index: Option<usize>) {
+        let Some(i) = index.or_else(|| self.focused_animation()) else { return };
+        self.change_animations("Remove Animation", |seq| {
+            if i < seq.len() {
+                seq.remove(i);
+            }
+        });
+        self.anim_focus = None;
     }
 
     // ---- headers and footers ---------------------------------------------------------
@@ -2655,6 +3017,7 @@ fn renumber(shape: &mut Shape, next: &mut u32) {
 pub fn from_command_line() -> AppState {
     let mut state = AppState::new();
     state.apply_settings(crate::settings::Settings::load());
+    crate::dictionary::load_in_background(state.prefs.dictionary.clone());
     if state.sign_in {
         state.restore_session();
     }

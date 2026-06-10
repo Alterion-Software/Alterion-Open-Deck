@@ -25,6 +25,7 @@ mod browser;
 mod canvas;
 mod contextmenu;
 mod dialogs;
+mod dictionary;
 mod identity;
 mod keymap;
 mod pictures;
@@ -35,6 +36,7 @@ mod slideshow;
 mod state;
 mod thumbs;
 mod updates;
+mod views;
 mod workspace;
 
 use alterion_shell::{applog, chrome, cloud, controls, fonts, handoff, icons, spooler, theme};

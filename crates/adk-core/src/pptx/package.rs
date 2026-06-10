@@ -75,6 +75,8 @@ pub fn content_type_for(name: &str) -> Option<&'static str> {
         "presProps" => content_type::PRES_PROPS,
         "viewProps" => content_type::VIEW_PROPS,
         "tableStyles" => content_type::TABLE_STYLES,
+        "comment" => crate::comments::CONTENT_TYPE,
+        "commentAuthors" => crate::comments::AUTHORS_CONTENT_TYPE,
         _ => return None,
     })
 }

@@ -23,9 +23,10 @@ pub struct Transition {
     pub dir: Option<String>,
 }
 
-/// The effects the Transitions gallery offers: element name, label. All in
-/// the 2006 namespace every reader knows, so nothing needs a fallback.
-pub const GALLERY: [(&str, &str); 14] = [
+/// The effects the Transitions gallery offers: element name, label. All but
+/// Morph are in the 2006 namespace every reader knows; Morph is written with
+/// a fade as its fallback.
+pub const GALLERY: [(&str, &str); 15] = [
     ("", "None"),
     ("p:cut", "Cut"),
     ("p:fade", "Fade"),
@@ -40,6 +41,7 @@ pub const GALLERY: [(&str, &str); 14] = [
     ("p:circle", "Shape"),
     ("p:checker", "Checkerboard"),
     ("p:blinds", "Blinds"),
+    ("p159:morph", "Morph"),
 ];
 
 impl Transition {

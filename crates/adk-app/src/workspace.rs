@@ -62,6 +62,8 @@ pub struct Workspace {
     dialogs: Entity<crate::dialogs::DialogHost>,
     welcome: Entity<alterion_shell::welcome::Welcome<Shared>>,
     show: Entity<crate::slideshow::SlideShow>,
+    outline: Entity<crate::views::Outline>,
+    notes_page: Entity<crate::views::NotesPage>,
     written: Settings,
     installed_keys: keymap::Keymap,
     reported_ready: bool,
@@ -129,6 +131,8 @@ impl Workspace {
             dialogs: cx.new(|cx| crate::dialogs::DialogHost::new(&shared, window, cx)),
             welcome: cx.new(|_| alterion_shell::welcome::Welcome::new(shared.clone())),
             show: cx.new(|cx| crate::slideshow::SlideShow::new(&shared, window, cx)),
+            outline: cx.new(|cx| crate::views::Outline::new(&shared, window, cx)),
+            notes_page: cx.new(|cx| crate::views::NotesPage::new(&shared, window, cx)),
             shared,
             written: Settings::load(),
             installed_keys: keys,
@@ -269,6 +273,65 @@ impl Workspace {
         }
     }
 
+    /// Review > Show Comments: the slide's comments, each with Edit and
+    /// Delete, and a box to start a new one.
+    fn comments_pane(&self, cx: &App) -> impl IntoElement {
+        let c = *cx.colours();
+        let comments = self.state().read(cx).comments();
+        let state = self.state().clone();
+        let close = self.state().clone();
+        let mut list = div().flex().flex_col().gap(px(8.0));
+        if comments.is_empty() {
+            list = list.child(div().text_color(c.ink_soft).text_size(px(12.0)).child("No comments on this slide."));
+        }
+        for (i, cm) in comments.into_iter().enumerate() {
+            let (edit, delete) = (state.clone(), state.clone());
+            let date = cm.date.get(..16).unwrap_or(&cm.date).replace('T', " ");
+            list = list.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(4.0))
+                    .bg(c.surface_2)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(div().flex().justify_between().child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(cm.author.clone())).child(div().text_size(px(11.0)).text_color(c.ink_faint).child(date)))
+                    .child(div().text_size(px(12.0)).child(cm.text.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(10.0))
+                            .text_size(px(11.0))
+                            .text_color(c.accent_bright)
+                            .child(div().id(("comment-edit", i)).hover(|s| s.underline()).child("Edit").on_click(move |_, _, cx| edit.edit(cx, |s| s.dialog = Some(Dialog::Comment(Some(i))))))
+                            .child(div().id(("comment-delete", i)).hover(|s| s.underline()).child("Delete").on_click(move |_, _, cx| delete.edit(cx, |s| s.delete_comment(Some(i))))),
+                    ),
+            );
+        }
+        let new = self.state().clone();
+        div()
+            .id("comments-pane")
+            .w(px(260.0))
+            .flex_none()
+            .border_l_1()
+            .border_color(c.line)
+            .bg(c.surface)
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Comments"))
+                    .child(div().id("comments-close").text_color(c.ink_soft).hover(|s| s.text_color(c.ink)).child("x").on_click(move |_, _, cx| close.edit(cx, |s| s.show_comments = false))),
+            )
+            .child(div().id("comments-new").text_color(c.accent_bright).hover(|s| s.underline()).child("+ New Comment").on_click(move |_, _, cx| new.edit(cx, |s| s.dialog = Some(Dialog::Comment(None)))))
+            .child(list)
+    }
+
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = *cx.colours();
         let (slide, count, status, zoom, fitting, available, dirty, notes, view) = {
@@ -351,6 +414,10 @@ impl Workspace {
                 s.commit_typing();
                 s.view = View::Sorter
             }))
+            .child(bar_button("bar-reading", "Reading View", "Show the slides in this window", false, |s| {
+                let from = s.slide;
+                s.start_show_as(from, crate::state::ShowMode::Reading)
+            }))
             .child(bar_button("bar-show", "Slide Show", "Start the show from this slide (Shift+F5)", false, |s| {
                 let from = s.slide;
                 s.start_show(from)
@@ -426,12 +493,15 @@ impl Render for Workspace {
                 s.view,
             )
         };
+        let reading = self.state().read(cx).show.as_ref().is_some_and(|x| x.mode == crate::state::ShowMode::Reading);
+        // Reading View is a show in the window: the title and status bars stay.
+        let show_full = show && !reading;
         // The show takes the whole screen, and gives it back after.
-        if show != self.full_screen_for_show {
-            if show != window.is_fullscreen() {
+        if show_full != self.full_screen_for_show {
+            if show_full != window.is_fullscreen() {
                 window.toggle_fullscreen();
             }
-            self.full_screen_for_show = show;
+            self.full_screen_for_show = show_full;
         }
 
         let body = match view {
@@ -459,8 +529,11 @@ impl Render for Workspace {
                                     .child(self.shared.notes.clone()),
                             )
                         }),
-                ),
+                )
+                .when(self.state().read(cx).show_comments, |row| row.child(self.comments_pane(cx))),
             View::Sorter => div().flex_1().min_h_0().flex().child(self.thumbs.clone()),
+            View::Outline => div().flex_1().min_h_0().flex().child(self.outline.clone()),
+            View::NotesPage => div().flex_1().min_h_0().flex().child(self.notes_page.clone()),
         };
 
         div()
@@ -488,7 +561,10 @@ impl Render for Workspace {
                 root.child(self.title_bar.clone()).child(self.ribbon.clone()).child(body).child(self.status_bar(cx))
             })
             .when(backstage && !show, |root| root.child(self.backstage.clone()))
-            .when(show, |root| root.child(self.show.clone()))
+            .when(reading, |root| {
+                root.child(self.title_bar.clone()).child(div().flex_1().min_h_0().flex().child(self.show.clone())).child(self.status_bar(cx))
+            })
+            .when(show_full, |root| root.child(self.show.clone()))
             .when(menu, |root| root.child(self.context_menu.clone()))
             .when(dialog, |root| root.child(self.dialogs.clone()))
             .when(greeting, |root| root.child(self.welcome.clone()))

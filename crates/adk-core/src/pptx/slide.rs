@@ -105,6 +105,11 @@ pub fn write_slide(slide: &Slide) -> Vec<u8> {
     if super::transition::read(&root) != slide.transition {
         super::transition::write(&mut root, slide.transition.as_ref());
     }
+    // So is the animation tree: one nobody touched keeps what the effect
+    // list does not hold.
+    if super::timing::read(&root) != slide.timing {
+        super::timing::write(&mut root, slide.timing.as_ref());
+    }
     if let Some(c_sld) = root.child_mut("cSld") {
         c_sld.put_attr("name", slide.name.clone());
     }

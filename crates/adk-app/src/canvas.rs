@@ -353,6 +353,18 @@ impl Canvas {
         let (wx, wy) = (f32::from(event.position.x), f32::from(event.position.y));
         let (x, y) = self.frame.to_slide(wx, wy);
         let hit = self.shape_at(x, y);
+        // A right click in the text being typed puts the caret there, so the
+        // menu can offer spellings for the word under it.
+        let typing_in = self.state().read(cx).editing.as_ref().map(|e| e.shape).filter(|id| hit == Some(*id));
+        if let Some(id) = typing_in
+            && let Some(at) = self.text_hit(id, x, y, cx)
+        {
+            self.state().edit(cx, |s| {
+                if !s.editing.as_ref().is_some_and(|e| e.has_selection() && e.range().0 <= at && at <= e.range().1) {
+                    s.move_caret(at, false);
+                }
+            });
+        }
         self.state().edit(cx, |s| {
             match hit {
                 Some(id) if s.editing.as_ref().is_some_and(|e| e.shape == id) => {}
@@ -1154,6 +1166,99 @@ impl Render for Canvas {
                     let (l, t, _, hh) = rect(x0 + x, y0 + top, 0.0, h);
                     root = root.child(div().absolute().left(px(l)).top(px(t)).w(px(1.5)).h(px(hh.max(8.0))).bg(c.ink));
                 }
+            }
+        }
+
+        // Misspelled words: a red line under each, in every text on the slide.
+        {
+            let s = self.state().read(cx);
+            let ids: Vec<u32> = self.placed().iter().map(|p| p.id).collect();
+            for id in ids {
+                let words = s.misspellings(id);
+                if words.is_empty() {
+                    continue;
+                }
+                let (Some((laid, x0, y0)), Some(body)) =
+                    (adk_render::svg::shape_text(&s.pres, s.slide, id), s.current().and_then(|sl| sl.shape(id)).and_then(Shape::text))
+                else {
+                    continue;
+                };
+                for (a, b, _) in words {
+                    for line in &laid.lines {
+                        let Some((la, lb)) = line_range(line) else { continue };
+                        let start = adk_core::typing::position(body, line.paragraph, la);
+                        let end = adk_core::typing::position(body, line.paragraph, lb);
+                        let (sa, sb) = (a.max(start), b.min(end));
+                        if sa >= sb {
+                            continue;
+                        }
+                        let xa = x_in_line(line, sa - start + la);
+                        let xb = x_in_line(line, sb - start + la);
+                        let (l, t, w, h) = rect(x0 + xa, y0 + line.top + laid.offset, xb - xa, line.height);
+                        root = root.child(
+                            div().absolute().left(px(l)).top(px(t + h - 2.0)).w(px(w.max(2.0))).h(px(2.0)).border_b_2().border_dashed().border_color(gpui::red()),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Comment markers, while the comments pane shows.
+        let (show_comments, comments) = {
+            let s = self.state().read(cx);
+            (s.show_comments, if s.show_comments { s.comments() } else { Vec::new() })
+        };
+        if show_comments {
+            for (i, cm) in comments.iter().enumerate() {
+                let (l, t) = frame.to_view(cm.x as f64, cm.y as f64);
+                let state = self.state().clone();
+                root = root.child(
+                    div()
+                        .id(("comment-marker", i))
+                        .absolute()
+                        .left(px(l))
+                        .top(px(t))
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(3.0))
+                        .bg(c.accent)
+                        .text_color(c.on_accent)
+                        .text_size(px(10.0))
+                        .child(if cm.initials.is_empty() { (i + 1).to_string() } else { cm.initials.clone() })
+                        .tooltip(alterion_shell::controls::Tooltip::text(format!("{}: {}", cm.author, cm.text)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            state.edit(cx, |s| s.dialog = Some(crate::state::Dialog::Comment(Some(i))));
+                        }),
+                );
+            }
+        }
+
+        // The order animated shapes play in, beside each, on the Animations tab.
+        let (animations_tab, effects) = {
+            let s = self.state().read(cx);
+            (s.tab == crate::state::RibbonTab::Animations, s.animations())
+        };
+        if animations_tab && !effects.is_empty() {
+            let (times, _) = adk_core::timing::schedule(&effects);
+            let mut shown: Vec<(u32, Vec<usize>)> = Vec::new();
+            for (e, t) in effects.iter().zip(&times) {
+                match shown.iter_mut().find(|(id, _)| *id == e.shape) {
+                    Some((_, clicks)) => {
+                        if !clicks.contains(&t.click) {
+                            clicks.push(t.click)
+                        }
+                    }
+                    None => shown.push((e.shape, vec![t.click])),
+                }
+            }
+            for (id, clicks) in shown {
+                let Some(b) = self.placed_box(id) else { continue };
+                let (l, t) = frame.to_view(b.off.x.0 as f64, b.off.y.0 as f64);
+                let label = clicks.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+                root = root.child(
+                    div().absolute().left(px(l - 18.0)).top(px(t)).px(px(3.0)).bg(c.surface_4).border_1().border_color(c.line).text_size(px(10.0)).child(label),
+                );
             }
         }
 

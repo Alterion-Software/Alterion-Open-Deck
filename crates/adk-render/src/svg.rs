@@ -35,6 +35,9 @@ pub struct Options {
     pub hide_text_of: Option<u32>,
     /// Skip pictures, for a quick thumbnail.
     pub no_pictures: bool,
+    /// Slide shapes not to draw: the animated ones, which the show draws
+    /// on their own.
+    pub hide: Vec<u32>,
 }
 
 /// One drawable thing in the order it is painted, with where it is, for
@@ -439,6 +442,9 @@ impl<'a> Writer<'a> {
 
     fn shape(&mut self, shape: &Shape, level: Level<'a>, owner: (&str, &Rels), placed: &mut Vec<Placed>, map: Option<&dyn Fn(Xfrm) -> Xfrm>) {
         if shape.nv().is_some_and(|nv| nv.hidden) {
+            return;
+        }
+        if matches!(level, Level::Slide(_)) && shape.id().is_some_and(|id| self.opts.hide.contains(&id)) {
             return;
         }
         let ancestors = resolve::ancestors(&self.ctx, level, shape);

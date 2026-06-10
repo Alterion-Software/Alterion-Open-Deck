@@ -125,6 +125,10 @@ impl DialogHost {
                 let now = self.shared.state.read(cx).current_link();
                 Form::One { input: self.input("https://", now, window, cx), error: None }
             }
+            Dialog::Comment(index) => {
+                let now = index.and_then(|i| self.shared.state.read(cx).comments().get(i).map(|c| c.text.clone())).unwrap_or_default();
+                Form::One { input: self.input("Type a comment", now, window, cx), error: None }
+            }
             Dialog::RenameSection(index) => {
                 let now = self.shared.state.read(cx).pres.sections.get(*index).map(|x| x.name.clone()).unwrap_or_default();
                 Form::One { input: self.input("Section name", now, window, cx), error: None }
@@ -209,6 +213,7 @@ impl DialogHost {
             Dialog::InsertLink => self.apply_one(window, cx, |s, text| s.set_link(text)),
             Dialog::AltText => self.apply_one(window, cx, |s, text| s.set_alt_text(text)),
             Dialog::RenameSection(index) => self.apply_one(window, cx, move |s, text| s.rename_section(index, text)),
+            Dialog::Comment(index) => self.apply_one(window, cx, move |s, text| s.put_comment(index, text)),
             Dialog::HeaderFooter => self.apply_header_footer(true, window, cx),
             Dialog::SlideSize => self.apply_slide_size(window, cx),
             Dialog::ShapeSize => self.apply_shape_size(window, cx),
@@ -294,6 +299,7 @@ impl DialogHost {
             Dialog::Find { replace } => self.find(*replace, form, cx),
             Dialog::InsertTable => self.two_fields("Insert Table", ("Number of columns", "Number of rows"), form, cx),
             Dialog::InsertLink => self.one_field("Insert Link", "Address", "Typed with nothing selected, the link goes on the whole text of the selected shapes. An empty address takes the link off.", form, cx),
+            Dialog::Comment(index) => self.one_field(if index.is_some() { "Edit Comment" } else { "New Comment" }, "Comment", "Comments are saved in the presentation and shown in the comments pane.", form, cx),
             Dialog::RenameSection(_) => self.one_field("Rename Section", "Section name", "The name shows above the section's slides and in the outline.", form, cx),
             Dialog::AltText => self.one_field("Alt Text", "Description", "Read out by screen readers in place of the shape, and written into the file.", form, cx),
             Dialog::HeaderFooter => self.header_footer(form, cx),

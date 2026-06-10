@@ -104,13 +104,15 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 |---|---|---|
 | Transition gallery (14), effect direction, duration, on click, after, apply to all | done | `ribbon.rs`, `adk-core/src/transition.rs` |
 | Played in the slide show | done (fade, push, wipe, cover and the rest drawn as fade or slide; others as fade) | `slideshow.rs` |
-| Morph and the 3D transitions | missing | |
+| Morph | done (written with a fade fallback; played as a cross-fade, not by moving matched shapes) | `adk-core/src/pptx/transition.rs` |
+| The 3D transitions (Vortex, Gallery and the rest) | missing (gpui draws no 3D) | |
 
 ## Animations
 
 | Feature | Status | Owner |
 |---|---|---|
-| Entrance / emphasis / exit effects, order, timing | missing (read and kept on save; not edited or played) | `adk-core/src/timing.rs` |
+| Entrance / emphasis / exit effects, order, timing | done (13 effects; start on click, with or after previous; duration, delay; move earlier and later; written as PowerPoint's timing tree; played in the show and Preview) | `adk-core/src/timing.rs`, `ribbon.rs`, `slideshow.rs` |
+| Motion paths, triggers, effect options (direction, by letter), animation painter | missing | |
 
 ## Slide Show
 
@@ -121,14 +123,17 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Hidden slides skipped | done | `state.rs` |
 | Automatic advance from slide timings | done | `slideshow.rs` |
 | Hide slide | done | `ribbon.rs`, `thumbs.rs` |
-| Presenter view, pen and laser pointer, rehearse timings, record | missing | |
+| Presenter view: current and next slide, notes, timer, clock, slide count | done (one window; no second-monitor placement) | `slideshow.rs` |
+| Pen and laser pointer, erase ink | done (Ctrl+P, Ctrl+L, Ctrl+A, E; ink is not kept on the slide) | `slideshow.rs` |
+| Rehearse timings | done (kept as each slide's advance-after time) | `state.rs` |
+| Record slide show (narration, video) | missing (no audio capture or encoder) | |
 
 ## Review
 
 | Feature | Status | Owner |
 |---|---|---|
-| Spelling | missing (tab not shown) | `adk-core/src/spelling.rs` (stub) |
-| Comments | missing (kept on save, not shown) | `adk-core/src/comments.rs` (stub) |
+| Spelling: as you type, Review > Spelling, suggestions, Ignore All, Add to Dictionary | done (word lists the machine has, as Open Project; red underline; right-click to change) | `adk-core/src/spelling.rs`, `adk-app/src/dictionary.rs` |
+| Comments: shown, new, edit, delete, next and previous, markers on the slide | done (modern comments are read; a changed slide's comments are written in the legacy form; no replies) | `adk-core/src/comments.rs`, `workspace.rs` |
 
 ## View
 
@@ -138,8 +143,8 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Thumbnails: click, drag to reorder, keyboard, right-click menu | done | `thumbs.rs`, `contextmenu.rs` |
 | Speaker notes, typed under the slide | done | `workspace.rs`, `state.rs` |
 | Slide sorter | done | `thumbs.rs` |
-| Outline view | missing | |
-| Notes page, reading view | missing (notes pages print and export) | |
+| Outline view | done (each slide's title and body typed in place) | `adk-app/src/views.rs` |
+| Notes page, reading view | done | `adk-app/src/views.rs`, `slideshow.rs` |
 | Zoom (menu, status bar, Ctrl+wheel, Ctrl+= and Ctrl+-), fit to window | done | `canvas.rs`, `workspace.rs` |
 | Ruler, gridlines, guides | done (View > Show; remembered between runs) | `adk-app/src/canvas.rs` |
 | Slide master editing | missing | |
