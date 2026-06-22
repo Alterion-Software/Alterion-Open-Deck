@@ -26,8 +26,8 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Save .pptx (round trip keeps unknown parts) | done | `adk-core/src/pptx/mod.rs`, `state.rs` |
 | Save As with format picker (.pptx, .potx, .ppsx), overwrite question | done | `browser.rs`, `dialogs.rs` |
 | A template opens as a new untitled presentation | done | `state.rs` |
-| Open / save .odp | missing | `adk-core/src/odp.rs` (stub) |
-| Open .ppt (binary) | missing | `adk-core/src/ppt.rs` (stub) |
+| Open / save .odp | done (pages, size, text with bold, italic, underline, size, colour, font, alignment and lists, common shapes with fill, pictures, notes, hidden slides; master drawings, animations and charts are not carried; a table is written as its text) | `adk-core/src/odp.rs` |
+| Open .ppt (binary) | partial (read only: slide size, each slide's title and body text, in order; no pictures, shapes, formatting or notes) | `adk-core/src/ppt.rs` |
 | New: blank presentation and theme gallery | done (four built-in themes, drawn as tiles) | `backstage.rs`, `adk-core/src/templates.rs` |
 | Home: recent files | done | `backstage.rs`, `state.rs` |
 | Info: statistics, properties, title and author | done | `backstage.rs` |

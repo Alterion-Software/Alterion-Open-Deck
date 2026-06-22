@@ -594,6 +594,12 @@ impl AppState {
                     self.replace_deck(pres, None, DeckKind::Presentation);
                     self.generation += 1;
                     self.note(format!("New presentation from the template {}", path.display()));
+                } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ppt")) {
+                    // PowerPoint 97 to 2003 is read, not written: Save asks
+                    // where to keep it as .pptx.
+                    self.replace_deck(pres, None, DeckKind::Presentation);
+                    self.generation += 1;
+                    self.note(format!("Opened {} read only (text and slide order). Save keeps it as .pptx.", path.display()));
                 } else {
                     self.replace_deck(pres, Some(path), kind);
                     self.note("Ready");
@@ -610,13 +616,15 @@ impl AppState {
     /// writes, becomes `.pptx`.
     pub fn save_deck(&mut self, path: PathBuf) {
         self.commit_typing();
+        let odp = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("odp"));
         let kind = DeckKind::from_path(&path);
         let (path, kind) = match kind {
             Some(kind) => (path, kind),
+            None if odp => (path, DeckKind::Presentation),
             None => (path.with_extension("pptx"), DeckKind::Presentation),
         };
-        let written = adk_core::pptx::write(&self.pres, kind)
-            .map_err(|e| e.to_string())
+        let bytes = if odp { adk_core::odp::write(&self.pres) } else { adk_core::pptx::write(&self.pres, kind).map_err(|e| e.to_string()) };
+        let written = bytes
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
         match written {
             Ok(()) => {
@@ -2937,8 +2945,12 @@ pub enum AlignTo {
 }
 
 /// Read a presentation from bytes, by what its name says it is.
-pub fn read_deck(_path: &Path, bytes: &[u8]) -> Result<Presentation, String> {
-    adk_core::pptx::read(bytes).map_err(|e| e.to_string())
+pub fn read_deck(path: &Path, bytes: &[u8]) -> Result<Presentation, String> {
+    match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("odp") => adk_core::odp::read(bytes),
+        Some("ppt") => adk_core::ppt::read(bytes),
+        _ => adk_core::pptx::read(bytes).map_err(|e| e.to_string()),
+    }
 }
 
 /// Keep only what Clear Formatting leaves: the language and the like, not

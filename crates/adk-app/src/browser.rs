@@ -44,17 +44,19 @@ pub const SAVE_KINDS: [(DeckKind, &str); 3] = [
     (DeckKind::Show, "PowerPoint Show (.ppsx)"),
 ];
 
-const DECK_ENDINGS: [&str; 3] = ["pptx", "potx", "ppsx"];
+const DECK_ENDINGS: [&str; 4] = ["pptx", "potx", "ppsx", "odp"];
+/// What Open lists: the endings Save writes, and PowerPoint 97 to 2003.
+const OPEN_ENDINGS: [&str; 5] = ["pptx", "potx", "ppsx", "odp", "ppt"];
 const PICTURE_ENDINGS: [&str; 4] = ["png", "jpg", "jpeg", "gif"];
 
 /// Where Save As writes `name` in `dir` as `kind`. A name that already ends
 /// in one of the deck endings is taken at its word.
-pub fn save_target(dir: &Path, name: &str, kind: DeckKind) -> PathBuf {
+pub fn save_target(dir: &Path, name: &str, kind: DeckKind, odp: bool) -> PathBuf {
     let typed = dir.join(name);
-    if DeckKind::from_path(&typed).is_some() {
+    if DeckKind::from_path(&typed).is_some() || ending(&typed) == "odp" {
         return typed;
     }
-    ending_with(&typed, kind.extension(), &DECK_ENDINGS)
+    ending_with(&typed, if odp { "odp" } else { kind.extension() }, &DECK_ENDINGS)
 }
 
 fn ending(path: &Path) -> String {
@@ -65,7 +67,8 @@ fn ending(path: &Path) -> String {
 pub fn offered(path: &Path, mode: Browse) -> bool {
     let e = ending(path);
     match mode {
-        Browse::Open | Browse::Save => DECK_ENDINGS.contains(&e.as_str()),
+        Browse::Open => OPEN_ENDINGS.contains(&e.as_str()),
+        Browse::Save => DECK_ENDINGS.contains(&e.as_str()),
         Browse::Picture => PICTURE_ENDINGS.contains(&e.as_str()),
         Browse::Export(Export::Pdf | Export::Handouts) => e == "pdf",
         Browse::Export(Export::Png) => e == "png",
@@ -90,6 +93,8 @@ pub struct FileBrowser {
     folder: Entity<TextInput>,
     filename: Entity<TextInput>,
     kind: DeckKind,
+    /// Save as type: OpenDocument rather than `kind`.
+    odp: bool,
     listing: Option<(PathBuf, Listing)>,
     message: Option<String>,
 }
@@ -116,6 +121,7 @@ impl FileBrowser {
             folder,
             filename,
             kind: DeckKind::Presentation,
+            odp: false,
             listing: None,
             message: None,
         };
@@ -146,6 +152,7 @@ impl FileBrowser {
             )
         };
         self.kind = kind;
+        self.odp = self.shared.state.read(cx).path.as_ref().is_some_and(|p| ending(p) == "odp");
         fill(&self.filename.clone(), if mode == Browse::Picture { String::new() } else { name }, cx);
         self.go(dir, cx);
     }
@@ -196,7 +203,7 @@ impl FileBrowser {
     fn write(&mut self, cx: &mut Context<Self>) {
         match self.mode {
             Browse::Save => {
-                let target = save_target(&self.dir, &self.typed_name(cx), self.kind);
+                let target = save_target(&self.dir, &self.typed_name(cx), self.kind, self.odp);
                 if target.exists() {
                     let beside = crate::state::free_name_beside(&target).unwrap_or_else(|| target.clone());
                     self.shared.state.edit(cx, |s| s.dialog = Some(Dialog::ConfirmOverwrite { path: target, beside }));
@@ -336,13 +343,19 @@ impl Render for FileBrowser {
                         div().flex_1().min_w_0().child(
                             Select::new(
                                 "browse-format",
-                                self.kind.extension(),
-                                SAVE_KINDS.iter().map(|(k, name)| Choice::new(k.extension(), *name)).collect(),
+                                if self.odp { "odp" } else { self.kind.extension() },
+                                SAVE_KINDS
+                                    .iter()
+                                    .map(|(k, name)| Choice::new(k.extension(), *name))
+                                    .chain([Choice::new("odp", "OpenDocument Presentation (.odp)")])
+                                    .collect(),
                             )
                             .on_change(move |value, _, cx| {
                                 let picked = SAVE_KINDS.iter().find(|(k, _)| k.extension() == value).map_or(DeckKind::Presentation, |(k, _)| *k);
+                                let odp = value == "odp";
                                 let _ = kind.update(cx, |this, cx| {
                                     this.kind = picked;
+                                    this.odp = odp;
                                     cx.notify();
                                 });
                             }),
@@ -386,10 +399,12 @@ impl Render for FileBrowser {
                                 Browse::Save | Browse::Export(_) => {
                                     let stem = target.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                                     let picked = DeckKind::from_path(&target);
+                                    let odp = ending(&target) == "odp";
                                     let _ = this.update(cx, |this, cx| {
                                         if let Some(k) = picked {
                                             this.kind = k;
                                         }
+                                        this.odp = odp;
                                         fill(&this.filename.clone(), stem, cx);
                                         cx.notify();
                                     });
@@ -447,9 +462,10 @@ mod tests {
     #[test]
     fn save_as_takes_a_typed_ending_at_its_word() {
         let dir = Path::new("/decks");
-        assert_eq!(save_target(dir, "Pitch", DeckKind::Presentation), dir.join("Pitch.pptx"));
-        assert_eq!(save_target(dir, "Pitch.potx", DeckKind::Presentation), dir.join("Pitch.potx"));
-        assert_eq!(save_target(dir, "Q1 2.5", DeckKind::Show), dir.join("Q1 2.5.ppsx"));
+        assert_eq!(save_target(dir, "Pitch", DeckKind::Presentation, false), dir.join("Pitch.pptx"));
+        assert_eq!(save_target(dir, "Pitch.potx", DeckKind::Presentation, false), dir.join("Pitch.potx"));
+        assert_eq!(save_target(dir, "Q1 2.5", DeckKind::Show, false), dir.join("Q1 2.5.ppsx"));
+        assert_eq!(save_target(dir, "Pitch", DeckKind::Presentation, true), dir.join("Pitch.odp"));
     }
 
     #[test]
