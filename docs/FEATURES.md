@@ -159,7 +159,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Right-click menus on slide, shape, text and thumbnail | done | `contextmenu.rs` |
 | Launcher | done | `adk-launcher` |
 | CI workflow | done | `.github/workflows/ci.yml` |
-| Packaging (installers) | missing | |
+| Packaging (installers) | done (install.sh; tarball, .deb, .rpm, AppImage, AUR; macOS .dmg; Windows NSIS installer; release workflow; signing keys and secrets still to be set) | `install.sh`, `packaging/`, `.github/workflows/release.yml` |
 | Web (wasm) build and host bridge | missing | |
 
 ## Known limits of the renderer

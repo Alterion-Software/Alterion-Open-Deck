@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Alterion Open Deck
+GenericName=Presentation Editor
+Comment=Make and present slide decks in PowerPoint's own file format
+# The launcher, not the editor: it shows the splash, checks for an update,
+# then starts the editor with the same argument and fades once its window is
+# ready. The editor's window is still the one with this class, below.
+Exec=alterion-deck-launcher %f
+Icon=alterion-open-deck
+Terminal=false
+Categories=Office;Presentation;
+MimeType=application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.openxmlformats-officedocument.presentationml.template;application/vnd.openxmlformats-officedocument.presentationml.slideshow;application/vnd.oasis.opendocument.presentation;application/vnd.ms-powerpoint;
+Keywords=presentation;slides;slideshow;deck;powerpoint;pptx;
+StartupNotify=true
+StartupWMClass=alterion-open-deck

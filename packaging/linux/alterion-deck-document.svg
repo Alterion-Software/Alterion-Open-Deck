@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="Layer_1" data-name="Layer 1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: #fff;
+      }
+
+      .cls-2 {
+        stroke: #000;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+
+      .cls-2, .cls-3 {
+        fill: none;
+        stroke-width: 6px;
+      }
+
+      .cls-3 {
+        stroke: #333;
+        stroke-miterlimit: 10;
+      }
+
+      .cls-4 {
+        fill: #d98a6c;
+      }
+    </style>
+  </defs>
+  <!-- The same page and Alterion "A" as the other Alterion documents; on the
+       page, a slide with a title bar and two lines where a plan's would be. -->
+  <rect class="cls-1" width="160" height="160" rx="10.7" ry="10.7"/>
+  <path class="cls-2" d="M98.58,147.12h30.14c6.87,0,12.44-6.18,12.44-13.8V50.55c0-4.42-1.58-8.65-4.4-11.77l-22.32-24.75c-2.81-3.12-6.62-4.88-10.6-4.87h-49.77c-6.87,0-12.44,6.18-12.44,13.8v60.79"/>
+  <rect class="cls-2" x="74" y="42" width="56" height="38" rx="3"/>
+  <rect class="cls-4" x="81" y="49" width="28" height="7" rx="2"/>
+  <path class="cls-2" d="M82,66h22"/>
+  <path class="cls-2" d="M80,98.96h46"/>
+  <path class="cls-2" d="M92,114h34"/>
+  <g>
+    <polyline class="cls-3" points="18.84 150.84 56.53 67.7 90.72 150.84"/>
+    <path class="cls-3" d="M60.59,150.84l-9.34-25.14,9.34,25.14Z"/>
+  </g>
+</svg>

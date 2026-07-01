@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>                 <string>Alterion Open Deck</string>
+  <key>CFBundleDisplayName</key>          <string>Alterion Open Deck</string>
+  <key>CFBundleIdentifier</key>           <string>com.alterion.opendeck</string>
+  <!-- The editor, not the splash launcher beside it in Contents/MacOS. The
+       Finder hands a double clicked deck to the bundle's executable as an
+       Apple Event rather than as an argument, and the launcher only passes
+       its argument on, so making it the executable would open the
+       application with the deck dropped on the floor. -->
+  <key>CFBundleExecutable</key>           <string>alterion-open-deck</string>
+  <key>CFBundleIconFile</key>             <string>AppIcon</string>
+  <key>CFBundlePackageType</key>          <string>APPL</string>
+  <key>CFBundleShortVersionString</key>   <string>__VERSION__</string>
+  <key>CFBundleVersion</key>              <string>__BUILD__</string>
+  <key>LSMinimumSystemVersion</key>       <string>10.15</string>
+  <key>NSHighResolutionCapable</key>      <true/>
+
+  <!-- Double-clicking a deck can open it here, the same associations the
+       Linux desktop entry and the Windows installer set up. Default rather
+       than Owner: these are Microsoft's and OASIS's types, not ours, and
+       Keynote or PowerPoint may well be the one somebody wants. The system
+       picks among the Default handlers, and Open With lists every one. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>         <string>PowerPoint presentation</string>
+      <key>CFBundleTypeRole</key>         <string>Editor</string>
+      <key>LSHandlerRank</key>            <string>Default</string>
+      <key>CFBundleTypeIconFile</key>     <string>DocumentIcon</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.openxmlformats.presentationml.presentation</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>         <string>PowerPoint template</string>
+      <key>CFBundleTypeRole</key>         <string>Editor</string>
+      <key>LSHandlerRank</key>            <string>Default</string>
+      <key>CFBundleTypeIconFile</key>     <string>DocumentIcon</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.openxmlformats.presentationml.template</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>         <string>PowerPoint show</string>
+      <key>CFBundleTypeRole</key>         <string>Editor</string>
+      <key>LSHandlerRank</key>            <string>Default</string>
+      <key>CFBundleTypeIconFile</key>     <string>DocumentIcon</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.openxmlformats.presentationml.slideshow</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>         <string>OpenDocument presentation</string>
+      <key>CFBundleTypeRole</key>         <string>Editor</string>
+      <key>LSHandlerRank</key>            <string>Default</string>
+      <key>CFBundleTypeIconFile</key>     <string>DocumentIcon</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.oasis-open.opendocument.presentation</string></array>
+    </dict>
+    <!-- The old binary format is read, never written back, so it is claimed
+         as a viewer and ranked below anything that can save it. -->
+    <dict>
+      <key>CFBundleTypeName</key>         <string>PowerPoint 97-2003 presentation</string>
+      <key>CFBundleTypeRole</key>         <string>Viewer</string>
+      <key>LSHandlerRank</key>            <string>Alternate</string>
+      <key>CFBundleTypeIconFile</key>     <string>DocumentIcon</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.microsoft.powerpoint.ppt</string></array>
+    </dict>
+  </array>
+
+  <!-- Imported, not exported: these types belong to somebody else, and macOS
+       usually knows them already. Declaring them anyway is what lets the
+       Finder tie each extension to its type on a Mac with neither Keynote nor
+       Office installed, where nothing else has. An imported declaration
+       gives way to the system's own or to an exporting application's. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>         <string>org.openxmlformats.presentationml.presentation</string>
+      <key>UTTypeDescription</key>        <string>PowerPoint presentation</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.zip-archive</string><string>public.presentation</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>pptx</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/vnd.openxmlformats-officedocument.presentationml.presentation</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>         <string>org.openxmlformats.presentationml.template</string>
+      <key>UTTypeDescription</key>        <string>PowerPoint template</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.zip-archive</string><string>public.presentation</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>potx</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/vnd.openxmlformats-officedocument.presentationml.template</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>         <string>org.openxmlformats.presentationml.slideshow</string>
+      <key>UTTypeDescription</key>        <string>PowerPoint show</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.zip-archive</string><string>public.presentation</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>ppsx</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/vnd.openxmlformats-officedocument.presentationml.slideshow</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>         <string>org.oasis-open.opendocument.presentation</string>
+      <key>UTTypeDescription</key>        <string>OpenDocument presentation</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.zip-archive</string><string>public.presentation</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>odp</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/vnd.oasis.opendocument.presentation</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>         <string>com.microsoft.powerpoint.ppt</string>
+      <key>UTTypeDescription</key>        <string>PowerPoint 97-2003 presentation</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string><string>public.presentation</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>ppt</string></array>
+        <key>public.mime-type</key>
+        <array><string>application/vnd.ms-powerpoint</string></array>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>

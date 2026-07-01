@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <!-- These are not Alterion's own types: the freedesktop.org database that
+       ships with shared-mime-info already knows every one of them, and on a
+       full desktop this file adds nothing. It is here for the minimal system
+       whose database was trimmed, where a .pptx would otherwise read as a
+       plain zip and the desktop entry's MimeType line would match nothing.
+       Only globs and parents, no magic: the zip and OLE signatures these
+       files start with are shared with far too much else to say anything,
+       and the system database's own rules are better than a guess here.
+
+       No icon elements either: the desktop looks for an icon named after each
+       type itself (application-vnd.ms-powerpoint and so on), which install.sh
+       places when the document artwork exists. Naming the application's icon
+       here would make a deck in a folder look like a second copy of the
+       application, and would override the icon theme for every presentation
+       on the machine. -->
+  <mime-type type="application/vnd.openxmlformats-officedocument.presentationml.presentation">
+    <comment>PowerPoint presentation</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.pptx"/>
+  </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.presentationml.template">
+    <comment>PowerPoint template</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.potx"/>
+  </mime-type>
+  <mime-type type="application/vnd.openxmlformats-officedocument.presentationml.slideshow">
+    <comment>PowerPoint show</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.ppsx"/>
+  </mime-type>
+  <mime-type type="application/vnd.oasis.opendocument.presentation">
+    <comment>OpenDocument presentation</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.odp"/>
+  </mime-type>
+  <mime-type type="application/vnd.ms-powerpoint">
+    <comment>PowerPoint 97-2003 presentation</comment>
+    <sub-class-of type="application/x-ole-storage"/>
+    <glob pattern="*.ppt"/>
+  </mime-type>
+</mime-info>

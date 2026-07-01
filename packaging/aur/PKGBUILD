@@ -1,0 +1,92 @@
+# Maintainer: Chace Berry <chaceberry686@gmail.com>
+pkgname=alterion-open-deck
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Presentation editor that opens and saves PowerPoint's .pptx files"
+arch=('x86_64' 'aarch64')
+url="https://gitlab.com/alterion-software/alterion-open-deck"
+license=('Apache-2.0')
+depends=('libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'fontconfig' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'pkgconf')
+options=('!lto')
+
+# An Arch pkgver may not contain a hyphen, so the pre-release suffix is dropped
+# here and put back when building the upstream tag. Cargo.toml says
+# 0.1.0-alpha, this says 0.1.0, and the tag below reunites them.
+_tag="v${pkgver}-alpha"
+# The shared app shell the editor is built on, which also holds the patched
+# copies of gpui the workspace builds against. Cargo.toml expects it beside the
+# source tree, so it is fetched into $srcdir under the name the workspace looks
+# for.
+# TODO: set _shell_url to the shell's git URL once alterion-open-app-shell has
+# a remote; until then this package cannot be built from the AUR.
+_shell_url=""
+source=("$pkgname-$pkgver.tar.gz::$url/-/archive/$_tag/$pkgname-$_tag.tar.gz"
+        "alterion-open-app-shell::git+$_shell_url")
+# SKIP until there is a tagged release to hash; see README.md beside this.
+sha256sums=('SKIP'
+            'SKIP')
+makedepends+=('git')
+
+# The presentation types the desktop entry claims; the document icon goes in
+# once under each one's icon name (the type with / turned into -).
+_mimetypes=(
+  application/vnd.openxmlformats-officedocument.presentationml.presentation
+  application/vnd.openxmlformats-officedocument.presentationml.template
+  application/vnd.openxmlformats-officedocument.presentationml.slideshow
+  application/vnd.oasis.opendocument.presentation
+  application/vnd.ms-powerpoint
+)
+
+prepare() {
+  cd "$pkgname-$_tag"
+  export RUSTUP_TOOLCHAIN=stable
+
+  # Removed --locked so Cargo can generate/update the lockfile
+  cargo fetch --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$_tag"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+
+  # Removed --frozen
+  # The editor and the launcher the desktop entry starts. gpui draws the
+  # window itself, so there is no webview to build against.
+  cargo build --release --package adk-app --package adk-launcher
+}
+
+check() {
+  cd "$pkgname-$_tag"
+  export RUSTUP_TOOLCHAIN=stable
+
+  # Removed --frozen
+  cargo test --release
+}
+
+package() {
+  cd "$pkgname-$_tag"
+
+  install -Dm0755 target/release/alterion-open-deck "$pkgdir/usr/bin/$pkgname"
+  # Beside the editor, because that is where the launcher looks for it first.
+  install -Dm0755 target/release/alterion-deck-launcher "$pkgdir/usr/bin/alterion-deck-launcher"
+
+  install -Dm0644 "packaging/linux/$pkgname.desktop" \
+    "$pkgdir/usr/share/applications/$pkgname.desktop"
+  install -Dm0644 "packaging/linux/$pkgname.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/$pkgname.svg"
+  install -Dm0644 "packaging/linux/$pkgname.xml" \
+    "$pkgdir/usr/share/mime/packages/$pkgname.xml"
+  local type
+  for type in "${_mimetypes[@]}"; do
+    install -Dm0644 packaging/linux/alterion-deck-document.svg \
+      "$pkgdir/usr/share/icons/hicolor/scalable/mimetypes/${type//\//-}.svg"
+  done
+
+  install -Dm0644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  # Only when there is one: the repository may not have a README yet.
+  if [ -f README.md ]; then
+    install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  fi
+}
