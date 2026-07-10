@@ -125,6 +125,14 @@ impl DialogHost {
                 let now = self.shared.state.read(cx).current_link();
                 Form::One { input: self.input("https://", now, window, cx), error: None }
             }
+            Dialog::CustomColours => {
+                let now = adk_core::edit::theme_colours(&self.shared.state.read(cx).pres, 0)[4..10].iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(", ");
+                Form::One { input: self.input("Accent 1 to 6, as hex", now, window, cx), error: None }
+            }
+            Dialog::CustomFonts => {
+                let now = self.shared.state.read(cx).pres.themes.first().map(|t| format!("{}, {}", t.major_latin, t.minor_latin)).unwrap_or_default();
+                Form::One { input: self.input("Heading font, body font", now, window, cx), error: None }
+            }
             Dialog::Comment(index) => {
                 let now = index.and_then(|i| self.shared.state.read(cx).comments().get(i).map(|c| c.text.clone())).unwrap_or_default();
                 Form::One { input: self.input("Type a comment", now, window, cx), error: None }
@@ -214,6 +222,11 @@ impl DialogHost {
             Dialog::AltText => self.apply_one(window, cx, |s, text| s.set_alt_text(text)),
             Dialog::RenameSection(index) => self.apply_one(window, cx, move |s, text| s.rename_section(index, text)),
             Dialog::Comment(index) => self.apply_one(window, cx, move |s, text| s.put_comment(index, text)),
+            Dialog::CustomColours => self.apply_one(window, cx, |s, text| s.set_accents_from_text(text)),
+            Dialog::CustomFonts => self.apply_one(window, cx, |s, text| {
+                let (major, minor) = text.split_once(',').unwrap_or((text, text));
+                s.set_theme_fonts(major, minor)
+            }),
             Dialog::HeaderFooter => self.apply_header_footer(true, window, cx),
             Dialog::SlideSize => self.apply_slide_size(window, cx),
             Dialog::ShapeSize => self.apply_shape_size(window, cx),
@@ -299,6 +312,8 @@ impl DialogHost {
             Dialog::Find { replace } => self.find(*replace, form, cx),
             Dialog::InsertTable => self.two_fields("Insert Table", ("Number of columns", "Number of rows"), form, cx),
             Dialog::InsertLink => self.one_field("Insert Link", "Address", "Typed with nothing selected, the link goes on the whole text of the selected shapes. An empty address takes the link off.", form, cx),
+            Dialog::CustomColours => self.one_field("Customize Colors", "Accents", "Six colours as hex, separated by commas. Text and background colours are kept.", form, cx),
+            Dialog::CustomFonts => self.one_field("Customize Fonts", "Fonts", "The heading font, a comma, then the body font.", form, cx),
             Dialog::Comment(index) => self.one_field(if index.is_some() { "Edit Comment" } else { "New Comment" }, "Comment", "Comments are saved in the presentation and shown in the comments pane.", form, cx),
             Dialog::RenameSection(_) => self.one_field("Rename Section", "Section name", "The name shows above the section's slides and in the outline.", form, cx),
             Dialog::AltText => self.one_field("Alt Text", "Description", "Read out by screen readers in place of the shape, and written into the file.", form, cx),

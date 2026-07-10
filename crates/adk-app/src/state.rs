@@ -209,6 +209,9 @@ pub enum Dialog {
     AltText,
     ShapeSize,
     RenameSection(usize),
+    /// Design > Colors > Customize Colors, and Fonts > Customize Fonts.
+    CustomColours,
+    CustomFonts,
     /// A new comment, or the text of comment `n` on the slide.
     Comment(Option<usize>),
     Message { title: String, body: String },
@@ -1268,6 +1271,42 @@ impl AppState {
             }
         });
         self.note(format!("The {} theme is applied", spec.name));
+    }
+
+    /// Design > Variants and Colors: put a palette on every theme.
+    pub fn set_theme_colours(&mut self, colours: [u32; 12]) {
+        self.change("Theme Colors", |p| {
+            for i in 0..p.themes.len() {
+                edit::set_theme_look(p, i, Some(colours), None);
+            }
+        });
+    }
+
+    /// Design > Fonts: the heading and body fonts.
+    pub fn set_theme_fonts(&mut self, major: &str, minor: &str) {
+        let (major, minor) = (major.trim().to_string(), minor.trim().to_string());
+        if major.is_empty() || minor.is_empty() {
+            return;
+        }
+        self.change("Theme Fonts", |p| {
+            for i in 0..p.themes.len() {
+                edit::set_theme_look(p, i, None, Some((&major, &minor)));
+            }
+        });
+    }
+
+    /// Customize Colors: six accents typed as hex, the rest kept.
+    pub fn set_accents_from_text(&mut self, text: &str) {
+        let mut colours = edit::theme_colours(&self.pres, 0);
+        let typed: Vec<u32> = text.split([',', ' ', ';']).filter(|w| !w.is_empty()).filter_map(|w| u32::from_str_radix(w.trim_start_matches('#'), 16).ok()).collect();
+        if typed.is_empty() {
+            self.note("Type up to six colours as hex, such as 2F7F86, D9774B");
+            return;
+        }
+        for (slot, c) in colours[4..10].iter_mut().zip(typed) {
+            *slot = c & 0xFF_FFFF;
+        }
+        self.set_theme_colours(colours);
     }
 
     pub fn theme_name(&self) -> String {

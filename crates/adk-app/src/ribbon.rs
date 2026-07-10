@@ -492,8 +492,68 @@ impl Ribbon {
             .enumerate()
             .map(|(i, spec)| theme_tile(k, i, spec, spec.name == current, cx))
             .collect();
+        let palette = adk_core::edit::theme_colours(&k.host.state.read(cx).pres, 0);
+        let variants: Vec<AnyElement> = adk_core::edit::variants(palette)
+            .into_iter()
+            .enumerate()
+            .map(|(i, colours)| {
+                let strip = div()
+                    .flex()
+                    .w(px(64.0))
+                    .h(px(40.0))
+                    .border_1()
+                    .border_color(cx.colours().line)
+                    .bg(gpui::rgb(colours[1]))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .items_end()
+                    .children(colours[4..10].iter().map(|c| div().flex_1().h(px(14.0)).bg(gpui::rgb(*c))));
+                let host = k.host.clone();
+                div()
+                    .id(("variant", i))
+                    .rounded(px(3.0))
+                    .p(px(2.0))
+                    .hover(|d| d.bg(cx.colours().surface_3))
+                    .child(strip)
+                    .on_click(move |_, _, cx| host.state.edit(cx, |s| s.set_theme_colours(colours)))
+                    .into_any_element()
+            })
+            .collect();
+        let mut colour_menu: Vec<MenuOption> = BUILT_IN.iter().map(|spec| MenuOption::new("palette", spec.name, spec.name)).collect();
+        colour_menu.push(MenuOption::separator());
+        colour_menu.push(MenuOption::new("palette", "Customize Colors...", "custom"));
+        let mut font_menu: Vec<MenuOption> = FONT_PAIRS.iter().map(|(a, b)| MenuOption::new("font", &format!("{a} / {b}"), &format!("{a},{b}"))).collect();
+        font_menu.push(MenuOption::separator());
+        font_menu.push(MenuOption::new("font", "Customize Fonts...", "custom"));
         vec![
             k.group("Themes", vec![row(themes)]),
+            k.group(
+                "Variants",
+                vec![
+                    row(variants),
+                    col(vec![
+                        k.menu(("design-colours", "palette"), "Colors", SMALL, colour_menu, |shared, value, _, cx| {
+                            shared.state.edit(cx, |s| match value {
+                                "custom" => s.dialog = Some(Dialog::CustomColours),
+                                name => {
+                                    if let Some(spec) = BUILT_IN.iter().find(|t| t.name == name) {
+                                        s.set_theme_colours(spec.colours)
+                                    }
+                                }
+                            })
+                        }, cx),
+                        k.menu(("design-fonts", "font"), "Fonts", SMALL, font_menu, |shared, value, _, cx| {
+                            shared.state.edit(cx, |s| match value {
+                                "custom" => s.dialog = Some(Dialog::CustomFonts),
+                                pair => {
+                                    let (a, b) = pair.split_once(',').unwrap_or((pair, pair));
+                                    s.set_theme_fonts(a, b)
+                                }
+                            })
+                        }, cx),
+                    ]),
+                ],
+            ),
             k.group(
                 "Customize",
                 vec![
@@ -1115,6 +1175,16 @@ pub fn arrange(s: &mut AppState, value: &str) {
 
 /// One theme in the Design tab's gallery: its colours as a strip, its name
 /// under them.
+/// Font pairs Design > Fonts offers: heading, body. Fonts free systems carry.
+const FONT_PAIRS: [(&str, &str); 6] = [
+    ("Liberation Sans", "Liberation Sans"),
+    ("Liberation Serif", "Liberation Sans"),
+    ("DejaVu Serif", "DejaVu Sans"),
+    ("Noto Serif", "Noto Sans"),
+    ("Cantarell", "Cantarell"),
+    ("Liberation Sans Narrow", "Liberation Serif"),
+];
+
 fn theme_tile(k: &Kit, index: usize, spec: &adk_core::theme::ThemeSpec, on: bool, cx: &App) -> AnyElement {
     let c = k.c;
     let state = k.host.state.clone();

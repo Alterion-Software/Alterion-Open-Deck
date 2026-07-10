@@ -229,6 +229,74 @@ pub fn apply_theme(pres: &mut Presentation, index: usize, spec: &ThemeSpec) {
     pres.themes[index] = theme;
 }
 
+/// A theme's twelve colours as RGB, in [`crate::theme::SLOTS`] order.
+pub fn theme_colours(pres: &Presentation, index: usize) -> [u32; 12] {
+    let mut out = [0u32; 12];
+    if let Some(theme) = pres.themes.get(index) {
+        for (i, slot) in crate::theme::SLOTS.iter().enumerate() {
+            out[i] = theme.colours.iter().find(|(k, _)| k == slot).map_or(0, |(_, c)| match &c.base {
+                crate::theme::ColourBase::Srgb(v) => *v,
+                crate::theme::ColourBase::System { last, name } => last.unwrap_or(if name == "window" { 0xFFFFFF } else { 0 }),
+                _ => 0,
+            });
+        }
+    }
+    out
+}
+
+/// Change theme `index`'s colours and fonts in place, the rest of the theme
+/// (its effects and fill styles) kept: Design > Variants, Colors, Fonts.
+pub fn set_theme_look(pres: &mut Presentation, index: usize, colours: Option<[u32; 12]>, fonts: Option<(&str, &str)>) {
+    let Some(theme) = pres.themes.get(index) else { return };
+    let Some(mut root) = theme.xml.clone().or_else(|| theme.part.as_ref().and_then(|p| pres.package.xml(p).ok()).map(|d| d.root)) else { return };
+    let theme = &mut pres.themes[index];
+    let order = ["clrScheme", "fontScheme", "fmtScheme"];
+    let elements = root.ensure_child("a:themeElements", &[]);
+    if let Some(colours) = colours {
+        let scheme = elements.ensure_child("a:clrScheme", &order);
+        if scheme.attr("name").is_none() {
+            scheme.set_attr("name", "Custom");
+        }
+        for (slot, rgb) in crate::theme::SLOTS.iter().zip(colours) {
+            let e = scheme.ensure_child(&format!("a:{slot}"), &crate::theme::SLOTS);
+            e.children = vec![Node::Element(Element::new("a:srgbClr").with_attr("val", format!("{rgb:06X}")))];
+        }
+        theme.colours = crate::theme::SLOTS.iter().zip(colours).map(|(k, v)| (k.to_string(), crate::theme::Colour::srgb(v))).collect();
+    }
+    if let Some((major, minor)) = fonts {
+        let scheme = elements.ensure_child("a:fontScheme", &order);
+        for (which, face) in [("a:majorFont", major), ("a:minorFont", minor)] {
+            let font = scheme.ensure_child(which, &["majorFont", "minorFont"]);
+            font.ensure_child("a:latin", &["latin", "ea", "cs", "font"]).set_attr("typeface", face);
+        }
+        theme.major_latin = major.to_string();
+        theme.minor_latin = minor.to_string();
+    }
+    theme.xml = Some(root.clone());
+    if let Some(part) = theme.part.clone() {
+        pres.package.put(&part, crate::xml::Document::new(root).to_bytes());
+    }
+}
+
+/// The variants of a palette Design > Variants offers: itself, the accents
+/// turned one place, a dark version, and a quieter one.
+pub fn variants(colours: [u32; 12]) -> [[u32; 12]; 4] {
+    let mut turned = colours;
+    turned[4..10].rotate_left(1);
+    let mut dark = colours;
+    dark.swap(0, 1);
+    dark.swap(2, 3);
+    let mix = |c: u32, with: u32, t: f64| {
+        let ch = |v: u32, s: u32| ((((v >> s) & 0xFF) as f64) * (1.0 - t) + (((with >> s) & 0xFF) as f64) * t) as u32;
+        (ch(c, 16) << 16) | (ch(c, 8) << 8) | ch(c, 0)
+    };
+    let mut quiet = colours;
+    for c in &mut quiet[4..10] {
+        *c = mix(*c, 0x808080, 0.45);
+    }
+    [colours, turned, dark, quiet]
+}
+
 /// Add a picture to a slide: the bytes become a media part, the slide gets
 /// a relationship to it, and a picture shape fills `xfrm`. Returns the new
 /// shape's id.
@@ -905,5 +973,19 @@ mod tests {
         assert!(pres.slide(1).unwrap().tree.iter().any(|s| s.placeholder().is_some_and(|p| p.kind == "sldNum")));
         header_footer(&mut pres, None, false, false, None, false);
         assert!(!pres.slide(1).unwrap().tree.iter().any(|s| s.placeholder().is_some_and(|p| p.kind == "sldNum")));
+    }
+
+    #[test]
+    fn theme_colours_and_fonts_change_and_survive_saving() {
+        let mut pres = crate::templates::blank(&crate::theme::BUILT_IN[0]);
+        let mut colours = theme_colours(&pres, 0);
+        assert_eq!(colours, crate::theme::BUILT_IN[0].colours);
+        colours[4] = 0x123456;
+        set_theme_look(&mut pres, 0, Some(colours), Some(("Liberation Serif", "DejaVu Sans")));
+        let back = crate::pptx::read(&crate::pptx::write(&pres, crate::potx::DeckKind::Presentation).unwrap()).unwrap();
+        assert_eq!(theme_colours(&back, 0)[4], 0x123456);
+        assert_eq!(back.themes[0].major_latin, "Liberation Serif");
+        assert_eq!(back.themes[0].minor_latin, "DejaVu Sans");
+        assert_eq!(variants(colours)[2][0], colours[1]);
     }
 }
