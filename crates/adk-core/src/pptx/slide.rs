@@ -76,7 +76,7 @@ fn background_element(background: &Background) -> Element {
 }
 
 /// Patch a page's tree (`p:sld`, `p:notes`) with its shapes and background.
-fn write_page(root: &Element, tree: &[Shape], background: Option<&Background>) -> Element {
+pub(crate) fn write_page(root: &Element, tree: &[Shape], background: Option<&Background>) -> Element {
     let mut root = root.clone();
     let c_sld = root.ensure_child("cSld", &["cSld"]);
     // The background is written only when it is not what the tree says,

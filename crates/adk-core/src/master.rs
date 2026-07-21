@@ -68,3 +68,48 @@ pub const DEFAULT_COLOUR_MAP: [(&str, &str); 12] = [
     ("hlink", "hlink"),
     ("folHlink", "folHlink"),
 ];
+
+/// Which page of the masters a Slide Master view slide stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MasterPage {
+    Master(usize),
+    Layout(usize, usize),
+}
+
+/// The masters and layouts, in the order Slide Master view lists them:
+/// each master, then its layouts.
+pub fn pages(pres: &crate::presentation::Presentation) -> Vec<MasterPage> {
+    let mut out = Vec::new();
+    for (m, master) in pres.masters.iter().enumerate() {
+        out.push(MasterPage::Master(m));
+        out.extend((0..master.layouts.len()).map(|l| MasterPage::Layout(m, l)));
+    }
+    out
+}
+
+/// Put a page's shapes, background and relationships back in the model and
+/// in its part, as Close Master View does.
+pub fn commit(pres: &mut crate::presentation::Presentation, page: MasterPage, tree: Vec<Shape>, background: Option<Background>, rels: Rels) {
+    let (part, old_rels) = match page {
+        MasterPage::Master(m) => {
+            let Some(master) = pres.masters.get_mut(m) else { return };
+            master.tree = tree.clone();
+            master.background = background.clone();
+            (master.part.clone(), std::mem::replace(&mut master.rels, rels.clone()))
+        }
+        MasterPage::Layout(m, l) => {
+            let Some(layout) = pres.masters.get_mut(m).and_then(|x| x.layouts.get_mut(l)) else { return };
+            layout.tree = tree.clone();
+            layout.background = background.clone();
+            (layout.part.clone(), std::mem::replace(&mut layout.rels, rels.clone()))
+        }
+    };
+    let Ok(doc) = pres.package.xml(&part) else { return };
+    let root = crate::pptx::slide::write_page(&doc.root, &tree, background.as_ref());
+    if root != doc.root {
+        pres.package.put(&part, crate::xml::Document::new(root).to_bytes());
+    }
+    if rels != old_rels {
+        pres.package.put(&crate::pptx::package::rels_name(&part), rels.to_bytes());
+    }
+}

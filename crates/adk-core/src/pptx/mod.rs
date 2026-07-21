@@ -170,6 +170,8 @@ pub fn read(bytes: &[u8]) -> Result<Presentation, Error> {
         notes_master,
         slide_parts,
         package,
+        master_view: false,
+        stash: None,
     })
 }
 

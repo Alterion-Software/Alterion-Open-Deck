@@ -92,7 +92,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Feature | Status | Owner |
 |---|---|---|
 | Themes gallery (apply theme to deck) | done | `ribbon.rs`, `adk-core/src/edit.rs` |
-| Variants, custom theme colours and fonts | missing | |
+| Variants, custom theme colours and fonts | done (four variants of the palette; Colors from the built-in themes or six typed accents; Fonts from pairs or typed) | `adk-core/src/edit.rs`, `ribbon.rs` |
 | Slide size (16:9, 4:3, A4, custom, in, cm, mm, pt) | done | `dialogs.rs` |
 | Format background: solid colour for a slide, apply to all, reset | done | `ribbon.rs`, `state.rs` |
 | Format background: gradient, picture | done (gradient from any accent, picture, apply to all) | `adk-app/src/state.rs` |
@@ -147,7 +147,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Notes page, reading view | done | `adk-app/src/views.rs`, `slideshow.rs` |
 | Zoom (menu, status bar, Ctrl+wheel, Ctrl+= and Ctrl+-), fit to window | done | `canvas.rs`, `workspace.rs` |
 | Ruler, gridlines, guides | done (View > Show; remembered between runs) | `adk-app/src/canvas.rs` |
-| Slide master editing | missing | |
+| Slide master editing | done (View > Slide Master: the master and each layout edited as slides; shapes, text, pictures and backgrounds written back on Close Master View; layouts are shown without the master's shapes under them; adding, renaming and deleting layouts are not offered) | `state.rs`, `adk-core/src/master.rs` |
 | Light and dark interface theme | done | shell theme, `backstage.rs` |
 
 ## Platform

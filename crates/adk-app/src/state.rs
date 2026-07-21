@@ -384,6 +384,8 @@ pub struct AppState {
     pub clip: Option<Clip>,
     /// Format Painter: a look picked up, waiting for a click to lay it on.
     pub painter: Option<Painter>,
+    /// The slide to come back to when Slide Master view closes.
+    pub master_return: usize,
     /// Review > Show Comments: the comments pane beside the slide.
     pub show_comments: bool,
     /// Words Ignore All was used on, this run.
@@ -483,6 +485,7 @@ impl AppState {
             editing: None,
             clip: None,
             painter: None,
+            master_return: 0,
             show_comments: false,
             ignored_words: std::collections::HashSet::new(),
             anim_focus: None,
@@ -619,6 +622,7 @@ impl AppState {
     /// writes, becomes `.pptx`.
     pub fn save_deck(&mut self, path: PathBuf) {
         self.commit_typing();
+        self.close_master_view();
         let odp = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("odp"));
         let kind = DeckKind::from_path(&path);
         let (path, kind) = match kind {
@@ -662,7 +666,7 @@ impl AppState {
     }
 
     pub fn snapshot(&self) {
-        if self.dirty() {
+        if self.dirty() && !self.pres.master_view {
             crate::recovery::write(&self.pres, self.path.as_deref());
         }
     }
@@ -1307,6 +1311,84 @@ impl AppState {
             *slot = c & 0xFF_FFFF;
         }
         self.set_theme_colours(colours);
+    }
+
+    // ---- slide master ------------------------------------------------------------
+
+    /// View > Slide Master: the slides give way to the masters and their
+    /// layouts, edited as slides are, until Close Master View.
+    pub fn open_master_view(&mut self) {
+        if self.pres.master_view {
+            return;
+        }
+        self.commit_typing();
+        let Some(template) = self.pres.slides.first().cloned() else { return };
+        let here = self.slide;
+        self.change("Slide Master", |p| {
+            let pages = adk_core::master::pages(p);
+            let mut proxies = Vec::new();
+            for (i, page) in pages.iter().enumerate() {
+                let mut slide = (*template).clone();
+                let (part, layout, name, tree, background, rels) = match *page {
+                    adk_core::master::MasterPage::Master(m) => {
+                        let master = &p.masters[m];
+                        let blank = master.layouts.iter().position(|l| l.kind == "blank").unwrap_or(0);
+                        (master.part.clone(), adk_core::LayoutRef { master: m, layout: blank }, format!("Slide Master {}", m + 1), master.tree.clone(), master.background.clone(), master.rels.clone())
+                    }
+                    adk_core::master::MasterPage::Layout(m, l) => {
+                        let layout = &p.masters[m].layouts[l];
+                        (layout.part.clone(), adk_core::LayoutRef { master: m, layout: l }, format!("{} Layout", layout.name), layout.tree.clone(), layout.background.clone(), layout.rels.clone())
+                    }
+                };
+                slide.id = 0x7FFF_0000 + i as u32;
+                slide.xml = p.package.xml(&part).map(|d| d.root).unwrap_or_else(|_| slide.xml.clone());
+                slide.part = part;
+                slide.layout = layout;
+                slide.name = Some(name);
+                slide.tree = tree;
+                slide.background = background;
+                slide.rels = rels;
+                slide.hidden = false;
+                slide.transition = None;
+                slide.timing = None;
+                slide.notes = None;
+                slide.loaded = None;
+                proxies.push(std::sync::Arc::new(slide));
+            }
+            let real = std::mem::replace(&mut p.slides, proxies);
+            let sections = std::mem::take(&mut p.sections);
+            p.stash = Some(std::sync::Arc::new((real, sections)));
+            p.master_view = true;
+        });
+        self.master_return = here;
+        self.slide = 0;
+        self.selected.clear();
+        self.view = View::Normal;
+        self.tab = RibbonTab::View;
+        self.note("Slide Master view: edit the master and layouts, then Close Master View");
+    }
+
+    pub fn close_master_view(&mut self) {
+        if !self.pres.master_view {
+            return;
+        }
+        self.commit_typing();
+        self.change("Close Master View", |p| {
+            let pages = adk_core::master::pages(p);
+            let proxies = std::mem::take(&mut p.slides);
+            for (page, slide) in pages.into_iter().zip(proxies.iter()) {
+                adk_core::master::commit(p, page, slide.tree.clone(), slide.background.clone(), slide.rels.clone());
+            }
+            if let Some(stash) = p.stash.take() {
+                let (slides, sections) = (*stash).clone();
+                p.slides = slides;
+                p.sections = sections;
+            }
+            p.master_view = false;
+        });
+        self.slide = self.master_return.min(self.pres.slides.len().saturating_sub(1));
+        self.selected.clear();
+        self.note("Ready");
     }
 
     pub fn theme_name(&self) -> String {
@@ -3321,6 +3403,38 @@ mod tests {
         s.start_show(2);
         s.show_step(true);
         assert!(s.show.is_none());
+    }
+
+    #[test]
+    fn slide_master_view_edits_the_master_and_gives_the_slides_back() {
+        let mut s = fresh();
+        s.new_slide(None);
+        let slides = s.pres.slides.len();
+        s.open_master_view();
+        assert!(s.pres.master_view);
+        assert_eq!(s.pres.slides.len(), adk_core::master::pages(&s.pres).len());
+        // Move the master's first shape a little.
+        let id = s.pres.slides[0].tree[0].id().unwrap();
+        let before = *s.pres.slides[0].tree[0].xfrm().unwrap();
+        s.change("Move", |p| {
+            if let Some(Some(x)) = p.slide_mut(0).and_then(|sl| sl.shape_mut(id)).and_then(|sh| sh.xfrm_mut()) {
+                x.off.x.0 += 127_000;
+            }
+        });
+        s.close_master_view();
+        assert!(!s.pres.master_view);
+        assert_eq!(s.pres.slides.len(), slides);
+        assert_eq!(s.pres.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0 + 127_000);
+        let bytes = adk_core::pptx::write(&s.pres, DeckKind::Presentation).unwrap();
+        let back = adk_core::pptx::read(&bytes).unwrap();
+        assert_eq!(back.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0 + 127_000);
+        // Undo goes back through the master view to how things were.
+        s.undo();
+        assert!(s.pres.master_view);
+        s.undo();
+        s.undo();
+        assert!(!s.pres.master_view);
+        assert_eq!(s.pres.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0);
     }
 
     #[test]

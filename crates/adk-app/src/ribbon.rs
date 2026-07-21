@@ -861,6 +861,7 @@ impl Ribbon {
             let s = k.host.state.read(cx);
             (s.view, s.show_notes, s.zoom_percent(), s.prefs.show_ruler, s.prefs.show_grid, s.prefs.show_guides, s.prefs.snap_to_grid)
         };
+        let master_view = k.host.state.read(cx).pres.master_view;
         let cx: &App = cx;
         vec![
             k.group(
@@ -874,6 +875,13 @@ impl Ribbon {
                     k.big("view-outline", "outline", if view == View::Outline { "Outline View (on)" } else { "Outline View" }, true, act(|s| {
                         s.commit_typing();
                         s.view = View::Outline
+                    }), cx),
+                    k.big("view-master", "layout", if master_view { "Close Master View" } else { "Slide Master" }, true, act(move |s| {
+                        if s.pres.master_view {
+                            s.close_master_view()
+                        } else {
+                            s.open_master_view()
+                        }
                     }), cx),
                     k.big("view-notes-page", "notes", if view == View::NotesPage { "Notes Page (on)" } else { "Notes Page" }, true, act(|s| {
                         s.commit_typing();

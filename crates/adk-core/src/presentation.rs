@@ -139,6 +139,12 @@ pub struct Presentation {
     /// The writer makes these from the model, so a slide deleted here is
     /// gone from the file.
     pub slide_parts: Vec<String>,
+    /// Slide Master view: the slides stand for the masters and layouts, and
+    /// are drawn without the shapes of a master or layout under them.
+    pub master_view: bool,
+    /// While in Slide Master view: the real slides and sections, put back
+    /// when it closes. Kept here so undo carries them with the rest.
+    pub stash: Option<Arc<(Vec<Arc<Slide>>, Vec<Section>)>>,
 }
 
 /// Why a slide operation could not be done.

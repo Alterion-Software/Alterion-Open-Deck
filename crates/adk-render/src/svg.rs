@@ -1018,12 +1018,12 @@ pub fn slide(pres: &Presentation, index: usize, opts: &Options) -> Option<(Strin
     let master = w.ctx.master;
     let layout = w.ctx.layout;
     // The master's and layout's own shapes, not their placeholders.
-    let show_master = layout.is_none_or(|l| l.show_master_shapes);
+    let show_master = layout.is_none_or(|l| l.show_master_shapes) && !pres.master_view;
     if show_master {
         let own: Vec<Shape> = master.tree.iter().filter(|s| s.placeholder().is_none()).cloned().collect();
         w.tree(&own, Level::Master, (&master.part, &master.rels), &mut placed, None);
     }
-    if let Some(layout) = layout {
+    if let Some(layout) = layout.filter(|_| !pres.master_view) {
         let own: Vec<Shape> = layout.tree.iter().filter(|s| s.placeholder().is_none()).cloned().collect();
         w.tree(&own, Level::Layout(layout), (&layout.part, &layout.rels), &mut placed, None);
     }
