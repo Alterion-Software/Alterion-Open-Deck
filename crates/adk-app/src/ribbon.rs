@@ -472,7 +472,59 @@ impl Ribbon {
             k.group("Slides", vec![layout_menu(k, "insert-new-slide", "New Slide", &layouts, true, cx)]),
             k.group("Tables", vec![k.big("insert-table", "tables", "Table", true, act(|s| s.dialog = Some(Dialog::InsertTable)), cx)]),
             k.group("Images", vec![k.big("insert-picture", "image", "Pictures", true, key(Action::InsertPicture), cx)]),
-            k.group("Illustrations", vec![shapes_menu(k, "insert-shapes", "Shapes", cx)]),
+            k.group(
+                "Illustrations",
+                vec![
+                    shapes_menu(k, "insert-shapes", "Shapes", cx),
+                    k.menu(
+                        ("insert-icons", "shapes"), "Icons", LARGE,
+                        INSERT_ICONS.iter().map(|n| MenuOption::new(n, &n.replace('-', " "), n)).collect(),
+                        |shared, value, _, cx| shared.state.edit(cx, |s| s.insert_icon(value)),
+                        cx,
+                    ),
+                    k.menu(
+                        ("insert-smartart", "outline-number"), "SmartArt", LARGE,
+                        vec![
+                            MenuOption::new("outline-number", "Vertical List", "list"),
+                            MenuOption::new("next-over", "Basic Process", "process"),
+                            MenuOption::new("history", "Basic Cycle", "cycle"),
+                        ],
+                        |shared, value, _, cx| shared.state.edit(cx, |s| s.insert_smartart(value, &["First", "Second", "Third", "Fourth"])),
+                        cx,
+                    ),
+                    k.menu(
+                        ("insert-chart", "report-custom"), "Chart", LARGE,
+                        adk_core::chart::Kind::ALL.iter().map(|kd| MenuOption::new("report-custom", kd.label(), kd.label())).collect(),
+                        |shared, value, _, cx| {
+                            if let Some(kind) = adk_core::chart::Kind::ALL.into_iter().find(|kd| kd.label() == value) {
+                                shared.state.edit(cx, |s| s.insert_chart(kind))
+                            }
+                        },
+                        cx,
+                    ),
+                ],
+            ),
+            k.group(
+                "Symbols",
+                vec![k.menu(
+                    ("insert-equation", "sigma"), "Equation", LARGE,
+                    {
+                        let mut o: Vec<MenuOption> = EQUATIONS.iter().map(|(name, eq)| MenuOption::new("sigma", &format!("{name}: {eq}"), eq)).collect();
+                        o.push(MenuOption::separator());
+                        o.push(MenuOption::new("sigma", "New Equation...", "new"));
+                        o
+                    },
+                    |shared, value, _, cx| shared.state.edit(cx, |s| match value {
+                        "new" => s.dialog = Some(Dialog::Equation),
+                        eq => s.insert_equation(eq),
+                    }),
+                    cx,
+                )],
+            ),
+            k.group(
+                "Media",
+                vec![k.big("insert-media", "next-over", "Video or Audio", true, act(|s| s.browse_picture(PictureFor::Insert)), cx)],
+            ),
             k.group("Links", vec![k.big("insert-link", "link", "Link", typing_or_selected, key(Action::InsertLink), cx)]),
             k.group(
                 "Text",
@@ -947,6 +999,7 @@ impl Ribbon {
             let shapes = s.selected_shapes();
             (shapes.len(), shapes.iter().any(|sh| matches!(sh, adk_core::shape::Shape::Group(_))))
         };
+        let chart = k.host.state.read(cx).selected_chart();
         let cx: &App = cx;
         let edit_shape = k.menu(
             ("fmt-edit-shape", "shapes"), "Change Shape", SMALL,
@@ -954,7 +1007,26 @@ impl Ribbon {
             |shared, value, _, cx| shared.state.edit(cx, |s| s.change_geometry(value)),
             cx,
         );
-        vec![
+        let mut tabs = Vec::new();
+        if let Some(id) = chart {
+            tabs.push(k.group(
+                "Chart",
+                vec![
+                    k.big("chart-data", "tables", "Edit Data", true, act(move |s| s.dialog = Some(Dialog::ChartData(id))), cx),
+                    k.menu(
+                        ("chart-type", "report-custom"), "Change Chart Type", LARGE,
+                        adk_core::chart::Kind::ALL.iter().map(|kd| MenuOption::new("report-custom", kd.label(), kd.label())).collect(),
+                        move |shared, value, _, cx| {
+                            if let Some(kind) = adk_core::chart::Kind::ALL.into_iter().find(|kd| kd.label() == value) {
+                                shared.state.edit(cx, |s| s.set_chart(id, Some(kind), None))
+                            }
+                        },
+                        cx,
+                    ),
+                ],
+            ));
+        }
+        tabs.extend([
             k.group("Insert Shapes", vec![shapes_menu(k, "fmt-shapes", "Shapes", cx), col(vec![edit_shape, k.small("fmt-textbox", "shape-text", "Text Box", true, key(Action::InsertTextBox), cx)])]),
             k.group(
                 "Shape Styles",
@@ -1050,7 +1122,8 @@ impl Ribbon {
                     k.small("fmt-size", "scale", "Size and Position...", count == 1, act(|s| s.dialog = Some(Dialog::ShapeSize)), cx),
                 ])],
             ),
-        ]
+        ]);
+        tabs
     }
 }
 
@@ -1191,6 +1264,22 @@ const FONT_PAIRS: [(&str, &str); 6] = [
     ("Noto Serif", "Noto Sans"),
     ("Cantarell", "Cantarell"),
     ("Liberation Sans Narrow", "Liberation Serif"),
+];
+
+/// The icons Insert > Icons offers, from the icon set.
+const INSERT_ICONS: [&str; 24] = [
+    "home", "globe", "calendar", "cloud", "share", "dashboard", "milestone", "deliverable", "team-planner", "account", "training", "support",
+    "feedback", "warning", "info-circle", "check", "search", "settings", "printer", "folder", "image", "link", "tag", "currency",
+];
+
+/// Equations Insert > Equation offers, in Unicode linear form.
+const EQUATIONS: [(&str, &str); 6] = [
+    ("Pythagoras", "a² + b² = c²"),
+    ("Quadratic formula", "x = (−b ± √(b² − 4ac)) / 2a"),
+    ("Area of a circle", "A = πr²"),
+    ("Sum of 1 to n", "∑ₖ₌₁ⁿ k = n(n + 1) / 2"),
+    ("Euler's identity", "e^(iπ) + 1 = 0"),
+    ("Mass and energy", "E = mc²"),
 ];
 
 fn theme_tile(k: &Kit, index: usize, spec: &adk_core::theme::ThemeSpec, on: bool, cx: &App) -> AnyElement {

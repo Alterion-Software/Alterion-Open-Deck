@@ -347,6 +347,9 @@ pub fn write(pres: &Presentation, kind: DeckKind) -> Result<Vec<u8>, Error> {
         if let Some((_, image)) = crate::picture::FORMATS.iter().find(|(e, _)| *e == ext) {
             types.ensure_default(&ext, image);
         }
+        if let Some((_, media)) = crate::media::FORMATS.iter().find(|(e, _)| *e == ext) {
+            types.ensure_default(&ext, media);
+        }
     }
     types.set_override(&pres.main_part, kind.content_type());
     let type_bytes = match original_types {

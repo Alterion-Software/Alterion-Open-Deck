@@ -85,7 +85,12 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Text box | done | `state.rs` |
 | Header and footer: date, slide number, footer, skip title slide, apply or apply to all | done | `dialogs.rs`, `adk-core/src/edit.rs` |
 | Hyperlink on text or shape | done | `dialogs.rs`, `adk-core/src/edit.rs` |
-| Chart, SmartArt, video, audio, equation, icons, 3D models | missing | stubs |
+| Chart: column, bar, line, pie, with its data; edit data, change type | done (drawn from the chart part's caches; no embedded workbook, so PowerPoint cannot edit the data itself; no chart styles, axes options or data labels) | `adk-core/src/chart.rs`, `adk-render/src/svg.rs` |
+| Icons | done (24 from the icon set, drawn in the first accent as pictures) | `state.rs` |
+| Equation | partial (Unicode linear form in a maths face, six common equations or typed; not Office Math, so not built up as PowerPoint draws it) | `state.rs` |
+| Video and audio | done (embedded with a poster frame; played in the slide show by the system's player on a click, since gpui has no media decoding; no trims, fades or in-slide playback) | `adk-core/src/media.rs` |
+| SmartArt | partial (list, process and cycle inserted as editable shapes in the theme's colours; no SmartArt part, layouts or text pane; SmartArt in files draws as a labelled box) | `state.rs` |
+| 3D models | missing (gpui renders no 3D) | |
 
 ## Design
 
@@ -169,5 +174,5 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
   shaping (Arabic, Indic) are drawn but not shaped.
 - PDF pages carry slide pictures, not selectable text; notes, outlines and
   handout labels are real text.
-- Charts, SmartArt and embedded objects draw as a labelled placeholder box.
+- SmartArt and embedded objects draw as a labelled placeholder box; charts draw from their caches (column, bar, line, pie).
   They are kept whole on save, so PowerPoint still shows them.

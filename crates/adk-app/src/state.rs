@@ -209,6 +209,10 @@ pub enum Dialog {
     AltText,
     ShapeSize,
     RenameSection(usize),
+    /// Chart Data for chart `id` on the current slide.
+    ChartData(u32),
+    /// Insert > Equation > New Equation: the equation typed.
+    Equation,
     /// Design > Colors > Customize Colors, and Fonts > Customize Fonts.
     CustomColours,
     CustomFonts,
@@ -1121,6 +1125,10 @@ impl AppState {
     /// The picture browser's pick.
     pub fn use_picture(&mut self, path: &Path) {
         let purpose = std::mem::take(&mut self.picture_for);
+        if path.extension().is_some_and(|e| adk_core::media::is_media(&e.to_string_lossy())) {
+            self.insert_media(path);
+            return;
+        }
         if purpose == PictureFor::Insert {
             self.insert_picture(path);
             return;
@@ -1582,6 +1590,217 @@ impl AppState {
 
     /// Insert a picture from a file, at its own proportions and no larger
     /// than most of the slide.
+    // ---- insert: chart, icons, equation, media, SmartArt ----------------------
+
+    /// Insert > Chart: a chart of `kind` with sample data, centred.
+    pub fn insert_chart(&mut self, kind: adk_core::chart::Kind) {
+        self.commit_typing();
+        let (sw, sh) = (self.pres.slide_size.cx.0, self.pres.slide_size.cy.0);
+        let xfrm = self.centred(sw * 6 / 10, sh * 6 / 10);
+        let index = self.slide;
+        let mut made = None;
+        self.change("Insert Chart", |p| made = adk_core::chart::insert(p, index, &adk_core::chart::Chart::sample(kind), xfrm));
+        if let Some(id) = made {
+            self.selected = vec![id];
+            self.dialog = Some(Dialog::ChartData(id));
+        }
+    }
+
+    /// The chart a shape on the current slide shows.
+    pub fn chart_of(&self, id: u32) -> Option<adk_core::chart::Chart> {
+        match self.current()?.shape(id)? {
+            Shape::Frame(f) if f.kind == adk_core::shape::FrameKind::Chart => adk_core::chart::of(&self.pres, self.slide, f),
+            _ => None,
+        }
+    }
+
+    /// The selected chart, if one is selected.
+    pub fn selected_chart(&self) -> Option<u32> {
+        self.selected.iter().copied().find(|id| self.chart_of(*id).is_some())
+    }
+
+    /// Chart Data: the data typed back, or the chart's kind changed.
+    pub fn set_chart(&mut self, id: u32, kind: Option<adk_core::chart::Kind>, text: Option<&str>) {
+        let Some(now) = self.chart_of(id) else { return };
+        let kind = kind.unwrap_or(now.kind);
+        let chart = match text {
+            Some(t) => match adk_core::chart::Chart::from_text(kind, t) {
+                Some(c) => c,
+                None => {
+                    self.note("Type a header row of series names, then a row per category, rows split by semicolons");
+                    return;
+                }
+            },
+            None => adk_core::chart::Chart { kind, ..now },
+        };
+        let index = self.slide;
+        let Some(Shape::Frame(frame)) = self.current().and_then(|s| s.shape(id)).cloned() else { return };
+        self.change("Chart Data", |p| adk_core::chart::set(p, index, &frame, &chart));
+    }
+
+    /// Insert > Icons: one of the icon set, drawn in the theme's first
+    /// accent as a picture.
+    pub fn insert_icon(&mut self, name: &str) {
+        use gpui::AssetSource;
+        let Ok(Some(svg)) = alterion_shell::icons::Assets.load(&format!("icons/{name}.svg")) else { return };
+        let accent = adk_core::edit::theme_colours(&self.pres, 0)[4];
+        let svg = String::from_utf8_lossy(&svg)
+            .replace("stroke='#000'", &format!("stroke='#{accent:06X}'"))
+            .replace("color='#000'", &format!("color='#{accent:06X}'"))
+            .replace("width='24' height='24'", "width='512' height='512'");
+        let Some(png) = adk_render::raster::draw(&svg).ok().and_then(|p| p.png().ok()) else { return };
+        self.commit_typing();
+        let size = 914_400;
+        let xfrm = self.centred(size, size);
+        let index = self.slide;
+        let mut made = None;
+        self.change("Insert Icon", |p| made = edit::add_picture(p, index, png, "png", xfrm, name));
+        if let Some(id) = made {
+            self.selected = vec![id];
+        }
+    }
+
+    /// Insert > Equation: a text box with the equation in Unicode linear
+    /// form, set in a maths face.
+    pub fn insert_equation(&mut self, text: &str) {
+        self.commit_typing();
+        let (sw, sh) = (self.pres.slide_size.cx.0, self.pres.slide_size.cy.0);
+        let xfrm = self.centred(sw / 2, sh / 8);
+        let index = self.slide;
+        let text = text.to_string();
+        let mut made = None;
+        self.change("Insert Equation", |p| {
+            let Some(s) = p.slide_mut(index) else { return };
+            let id = s.next_shape_id();
+            let mut shape = adk_core::shape::new_text_box(id, xfrm);
+            if let Some(body) = shape.text_mut() {
+                body.paragraphs[0].props.align = Some(adk_core::text::Align::Centre);
+                body.paragraphs[0].runs.push(adk_core::text::Run::Text {
+                    props: adk_core::text::RunProps {
+                        italic: Some(true),
+                        size: Some(adk_core::units::Hpt(2800)),
+                        latin: Some("Cambria Math".into()),
+                        ..Default::default()
+                    },
+                    text,
+                });
+            }
+            if let Shape::Sp(sp) = &mut shape {
+                sp.nv.name = format!("Equation {}", id.saturating_sub(1).max(1));
+            }
+            s.tree.push(shape);
+            made = Some(id);
+        });
+        if let Some(id) = made {
+            self.selected = vec![id];
+        }
+    }
+
+    /// Insert > Video or Audio: the file, shown by a poster with a play
+    /// mark, played in the slide show by the system's player.
+    pub fn insert_media(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(why) => {
+                self.note(format!("Could not read {}: {why}", path.display()));
+                return;
+            }
+        };
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        let audio = adk_core::media::is_audio(&ext);
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let (w, h) = if audio { (300, 300) } else { (640, 360) };
+        let poster = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' viewBox='0 0 {w} {h}'><rect width='{w}' height='{h}' fill='#1b1f23'/><circle cx='{}' cy='{}' r='{}' fill='#ffffff' fill-opacity='0.85'/><path d='M{} {} L{} {} L{} {} Z' fill='#1b1f23'/>{}</svg>",
+            w / 2, h / 2, h / 6,
+            w / 2 - h / 18, h / 2 - h / 12, w / 2 - h / 18, h / 2 + h / 12, w / 2 + h / 10, h / 2,
+            if audio { String::new() } else { format!("<text x='16' y='{}' font-family='sans-serif' font-size='18' fill='#ffffff'>{}</text>", h - 16, name.replace('&', "&amp;").replace('<', "&lt;")) }
+        );
+        let Some(png) = adk_render::raster::draw(&poster).ok().and_then(|p| p.png().ok()) else { return };
+        self.commit_typing();
+        let xfrm = self.centred(i64::from(w) * 9525 * 2, i64::from(h) * 9525 * 2);
+        let index = self.slide;
+        let mut made = None;
+        self.change(if audio { "Insert Audio" } else { "Insert Video" }, |p| made = adk_core::media::insert(p, index, bytes, &ext, png, xfrm, &name));
+        if let Some(id) = made {
+            self.selected = vec![id];
+        }
+    }
+
+    /// Play the media a shape holds with the system's player, from a copy
+    /// in the cache folder. False when the shape holds none.
+    pub fn play_media(&mut self, index: usize, id: u32) -> bool {
+        let Some(part) = adk_core::media::part_of(&self.pres, index, id) else { return false };
+        let Some(bytes) = self.pres.package.get(&part).map(<[u8]>::to_vec) else { return false };
+        let name = part.rsplit('/').next().unwrap_or("media.mp4").to_string();
+        let dir = std::env::temp_dir().join("alterion-open-deck-media");
+        let path = dir.join(name);
+        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bytes)).is_err() {
+            return false;
+        }
+        let opener = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg(&path).spawn()
+        } else if cfg!(target_os = "windows") {
+            std::process::Command::new("cmd").args(["/C", "start", ""]).arg(&path).spawn()
+        } else {
+            std::process::Command::new("xdg-open").arg(&path).spawn()
+        };
+        opener.is_ok()
+    }
+
+    /// Insert > SmartArt: a list, process or cycle drawn as a group of
+    /// shapes in the theme's colours, each holding one item's text.
+    pub fn insert_smartart(&mut self, kind: &str, items: &[&str]) {
+        self.commit_typing();
+        let (sw, sh) = (self.pres.slide_size.cx.0, self.pres.slide_size.cy.0);
+        let area = self.centred(sw * 7 / 10, sh / 2);
+        let n = items.len().max(1) as i64;
+        let index = self.slide;
+        let kind = kind.to_string();
+        let items: Vec<String> = items.iter().map(|s| s.to_string()).collect();
+        let mut made = Vec::new();
+        self.change("Insert SmartArt", |p| {
+            let Some(s) = p.slide_mut(index) else { return };
+            let (x0, y0, w, h) = (area.off.x.0, area.off.y.0, area.ext.cx.0, area.ext.cy.0);
+            for (i, item) in items.iter().enumerate() {
+                let i64i = i as i64;
+                let (preset, xfrm) = match kind.as_str() {
+                    "process" => {
+                        let cw = w / (n * 4 / 3).max(1);
+                        let gap = if n > 1 { (w - cw * n) / (n - 1) } else { 0 };
+                        ("homePlate", Xfrm::new(x0 + i64i * (cw + gap), y0 + h / 4, cw, h / 2))
+                    }
+                    "cycle" => {
+                        let r = (w.min(h) as f64) / 2.0 - (h / 6) as f64;
+                        let a = std::f64::consts::TAU * i as f64 / n as f64 - std::f64::consts::FRAC_PI_2;
+                        let (cx, cy) = (x0 as f64 + w as f64 / 2.0 + r * a.cos(), y0 as f64 + h as f64 / 2.0 + r * a.sin());
+                        let d = h / 3;
+                        ("ellipse", Xfrm::new(cx as i64 - d / 2, cy as i64 - d / 2, d, d))
+                    }
+                    _ => {
+                        let rh = h / n;
+                        ("roundRect", Xfrm::new(x0, y0 + i64i * rh, w, rh * 9 / 10))
+                    }
+                };
+                let id = s.next_shape_id();
+                let mut shape = adk_core::shape::new_preset(id, preset, "SmartArt Item", xfrm);
+                if let Shape::Sp(sp) = &mut shape {
+                    if let Some(style) = sp.style.as_mut() {
+                        let accent = adk_core::theme::Colour::scheme(&format!("accent{}", i % 6 + 1));
+                        style.fill.colour = Some(accent.clone());
+                        style.line.colour = Some(adk_core::theme::Colour::scheme("lt1"));
+                    }
+                    if let Some(body) = sp.text.as_mut() {
+                        body.paragraphs[0].runs.push(adk_core::text::Run::Text { props: Default::default(), text: item.clone() });
+                    }
+                }
+                s.tree.push(shape);
+                made.push(id);
+            }
+        });
+        self.selected = made;
+    }
+
     pub fn insert_picture(&mut self, path: &Path) {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
@@ -3435,6 +3654,24 @@ mod tests {
         s.undo();
         assert!(!s.pres.master_view);
         assert_eq!(s.pres.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0);
+    }
+
+    #[test]
+    fn charts_icons_equations_and_smartart_are_inserted() {
+        let mut s = fresh();
+        s.insert_chart(adk_core::chart::Kind::Column);
+        let id = s.selected_chart().expect("the new chart is selected");
+        assert_eq!(s.dialog, Some(Dialog::ChartData(id)));
+        s.set_chart(id, Some(adk_core::chart::Kind::Line), Some("Category, Sales; Q1, 3; Q2, 7"));
+        let chart = s.chart_of(id).unwrap();
+        assert_eq!(chart.kind, adk_core::chart::Kind::Line);
+        assert_eq!(chart.series, vec![("Sales".to_string(), vec![3.0, 7.0])]);
+        let shapes = s.current().unwrap().tree.len();
+        s.insert_icon("globe");
+        s.insert_equation("E = mc²");
+        s.insert_smartart("process", &["A", "B", "C"]);
+        assert_eq!(s.current().unwrap().tree.len(), shapes + 1 + 1 + 3);
+        assert!(s.current().unwrap().tree.iter().filter_map(Shape::text).any(|b| b.plain_text() == "E = mc²"));
     }
 
     #[test]

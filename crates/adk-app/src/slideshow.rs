@@ -399,7 +399,21 @@ impl Render for SlideShow {
                         }
                     });
                 } else {
-                    state.edit(cx, |s| s.show_step(true));
+                    // A click on a video or audio plays it; anywhere else goes on.
+                    let at = this.share_of(e.position);
+                    let played = state.update(cx, |s, _| {
+                        let Some(show) = s.show.as_ref() else { return false };
+                        let slide = show.slide;
+                        let (sw, sh) = (s.pres.slide_size.cx.0 as f64, s.pres.slide_size.cy.0 as f64);
+                        let (x, y) = (f64::from(at.0) * sw, f64::from(at.1) * sh);
+                        let hit = s.pres.slide(slide).and_then(|sl| {
+                            sl.tree.iter().rev().filter_map(|sh| Some((sh.id()?, *sh.xfrm()?))).find(|(_, xf)| xf.contains(x as i64, y as i64)).map(|(id, _)| id)
+                        });
+                        hit.is_some_and(|id| s.play_media(slide, id))
+                    });
+                    if !played {
+                        state.edit(cx, |s| s.show_step(true));
+                    }
                 }
             }))
             .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| {

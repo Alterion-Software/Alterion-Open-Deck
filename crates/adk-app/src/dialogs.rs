@@ -125,6 +125,11 @@ impl DialogHost {
                 let now = self.shared.state.read(cx).current_link();
                 Form::One { input: self.input("https://", now, window, cx), error: None }
             }
+            Dialog::ChartData(id) => {
+                let now = self.shared.state.read(cx).chart_of(*id).map(|c| c.to_text()).unwrap_or_default();
+                Form::One { input: self.input("Category, Series 1; Row 1, 4.3", now, window, cx), error: None }
+            }
+            Dialog::Equation => Form::One { input: self.input("Type an equation, such as a² + b² = c²", String::new(), window, cx), error: None },
             Dialog::CustomColours => {
                 let now = adk_core::edit::theme_colours(&self.shared.state.read(cx).pres, 0)[4..10].iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(", ");
                 Form::One { input: self.input("Accent 1 to 6, as hex", now, window, cx), error: None }
@@ -222,6 +227,12 @@ impl DialogHost {
             Dialog::AltText => self.apply_one(window, cx, |s, text| s.set_alt_text(text)),
             Dialog::RenameSection(index) => self.apply_one(window, cx, move |s, text| s.rename_section(index, text)),
             Dialog::Comment(index) => self.apply_one(window, cx, move |s, text| s.put_comment(index, text)),
+            Dialog::ChartData(id) => self.apply_one(window, cx, move |s, text| s.set_chart(id, None, Some(text))),
+            Dialog::Equation => self.apply_one(window, cx, |s, text| {
+                if !text.trim().is_empty() {
+                    s.insert_equation(text.trim())
+                }
+            }),
             Dialog::CustomColours => self.apply_one(window, cx, |s, text| s.set_accents_from_text(text)),
             Dialog::CustomFonts => self.apply_one(window, cx, |s, text| {
                 let (major, minor) = text.split_once(',').unwrap_or((text, text));
@@ -312,6 +323,8 @@ impl DialogHost {
             Dialog::Find { replace } => self.find(*replace, form, cx),
             Dialog::InsertTable => self.two_fields("Insert Table", ("Number of columns", "Number of rows"), form, cx),
             Dialog::InsertLink => self.one_field("Insert Link", "Address", "Typed with nothing selected, the link goes on the whole text of the selected shapes. An empty address takes the link off.", form, cx),
+            Dialog::ChartData(_) => self.one_field("Chart Data", "Data", "A header row of series names, then a row per category; rows split by semicolons, cells by commas.", form, cx),
+            Dialog::Equation => self.one_field("New Equation", "Equation", "Unicode maths: ² ³ √ ∑ ∫ π ≤ ≥ ≠ ± × ÷ and the rest.", form, cx),
             Dialog::CustomColours => self.one_field("Customize Colors", "Accents", "Six colours as hex, separated by commas. Text and background colours are kept.", form, cx),
             Dialog::CustomFonts => self.one_field("Customize Fonts", "Fonts", "The heading font, a comma, then the body font.", form, cx),
             Dialog::Comment(index) => self.one_field(if index.is_some() { "Edit Comment" } else { "New Comment" }, "Comment", "Comments are saved in the presentation and shown in the comments pane.", form, cx),

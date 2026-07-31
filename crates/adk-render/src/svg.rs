@@ -798,6 +798,7 @@ impl<'a> Writer<'a> {
         let (x, y, w, h) = (xfrm.off.x.0 as f64, xfrm.off.y.0 as f64, xfrm.ext.cx.0 as f64, xfrm.ext.cy.0 as f64);
         match frame.kind {
             FrameKind::Table => self.table(frame, x, y),
+            FrameKind::Chart if self.chart(frame, x, y, w, h) => {}
             kind => {
                 let label = match kind {
                     FrameKind::Chart => "Chart",
@@ -820,6 +821,113 @@ impl<'a> Writer<'a> {
                 );
             }
         }
+    }
+
+    /// A chart, drawn from its part's caches: columns, bars, lines or a
+    /// pie, with gridlines, category labels and a legend. False when the
+    /// chart cannot be read, for the placeholder box instead.
+    fn chart(&mut self, frame: &Frame, x: f64, y: f64, w: f64, h: f64) -> bool {
+        use adk_core::chart::Kind;
+        let Some(id) = find_descendant(&frame.xml, "chart").and_then(|c| c.attr("r:id")) else { return false };
+        let Some(rel) = self.owner.1.get(id) else { return false };
+        let part = resolve_target(&self.owner.0, &rel.target);
+        let Some(chart) = self.ctx.pres.package.xml(&part).ok().and_then(|d| adk_core::chart::read(&d.root)) else { return false };
+        let font = esc(&crate::fonts::family(&self.ctx.theme.minor_latin));
+        let ink = self.colour(&Colour::scheme("tx1"), None).hex();
+        let soft = self.colour(&Colour::scheme("tx1").with("lumMod", 50_000).with("lumOff", 50_000), None).hex();
+        let grid = self.colour(&Colour::scheme("tx1").with("lumMod", 15_000).with("lumOff", 85_000), None).hex();
+        let accents: Vec<String> = (1..=6).map(|i| self.colour(&Colour::scheme(&format!("accent{i}")), None).hex()).collect();
+        let size = (h / 22.0).clamp(PT * 8.0, PT * 16.0);
+        let mut top = y + size * 0.6;
+        if let Some(title) = &chart.title {
+            let _ = write!(self.out, r##"<text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{ink}" text-anchor="middle">{}</text>"##, f(x + w / 2.0), f(top + size * 1.3), f(size * 1.5), esc(title));
+            top += size * 2.2;
+        }
+        // The legend along the bottom.
+        let names: Vec<String> = if chart.kind == Kind::Pie { chart.categories.clone() } else { chart.series.iter().map(|(n, _)| n.clone()).collect() };
+        let legend_y = y + h - size * 0.9;
+        let slot = w / names.len().max(1) as f64;
+        for (i, name) in names.iter().enumerate() {
+            let lx = x + slot * i as f64 + slot / 2.0 - (name.chars().count() as f64 * size * 0.28);
+            let _ = write!(self.out, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{}"/><text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{soft}">{}</text>"##, f(lx - size * 1.1), f(legend_y - size * 0.7), f(size * 0.7), f(size * 0.7), accents[i % 6], f(lx), f(legend_y), f(size), esc(name));
+        }
+        let bottom = legend_y - size * 1.8;
+        if chart.kind == Kind::Pie {
+            let values = chart.series.first().map(|(_, v)| v.clone()).unwrap_or_default();
+            let total: f64 = values.iter().filter(|v| **v > 0.0).sum();
+            let r = ((bottom - top).min(w) / 2.0 - size * 0.5).max(PT);
+            let (cx, cy) = (x + w / 2.0, (top + bottom) / 2.0);
+            let mut angle = -std::f64::consts::FRAC_PI_2;
+            for (i, v) in values.iter().enumerate().filter(|(_, v)| **v > 0.0) {
+                let sweep = v / total.max(f64::MIN_POSITIVE) * std::f64::consts::TAU;
+                let (x1, y1) = (cx + r * angle.cos(), cy + r * angle.sin());
+                let end = angle + sweep;
+                let (x2, y2) = (cx + r * end.cos(), cy + r * end.sin());
+                let large = i32::from(sweep > std::f64::consts::PI);
+                if sweep >= std::f64::consts::TAU - 1e-9 {
+                    let _ = write!(self.out, r##"<circle cx="{}" cy="{}" r="{}" fill="{}"/>"##, f(cx), f(cy), f(r), accents[i % 6]);
+                } else {
+                    let _ = write!(self.out, r##"<path d="M{} {} L{} {} A{} {} 0 {large} 1 {} {} Z" fill="{}" stroke="#ffffff" stroke-width="{}"/>"##, f(cx), f(cy), f(x1), f(y1), f(r), f(r), f(x2), f(y2), accents[i % 6], f(PT));
+                }
+                angle = end;
+            }
+            return true;
+        }
+        let max = chart.series.iter().flat_map(|(_, v)| v.iter().copied()).fold(0.0f64, f64::max);
+        let min = chart.series.iter().flat_map(|(_, v)| v.iter().copied()).fold(0.0f64, f64::min);
+        let step = nice_step((max - min).max(1e-9) / 5.0);
+        let (lo, hi) = ((min / step).floor() * step, ((max / step).ceil() * step).max(step));
+        let label_w = size * 3.0;
+        let (px0, px1, py0, py1) = (x + label_w, x + w - size, top + size * 0.5, bottom);
+        let n = chart.categories.len().max(1);
+        let horizontal = chart.kind == Kind::Bar;
+        // Gridlines and value labels.
+        let mut v = lo;
+        while v <= hi + step / 2.0 {
+            let t = (v - lo) / (hi - lo);
+            if horizontal {
+                let gx = px0 + t * (px1 - px0);
+                let _ = write!(self.out, r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{grid}" stroke-width="{}"/><text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{soft}" text-anchor="middle">{}</text>"##, f(gx), f(py0), f(gx), f(py1), f(PT * 0.75), f(gx), f(py1 + size * 1.2), f(size), trim_number(v));
+            } else {
+                let gy = py1 - t * (py1 - py0);
+                let _ = write!(self.out, r##"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{grid}" stroke-width="{}"/><text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{soft}" text-anchor="end">{}</text>"##, f(px0), f(gy), f(px1), f(gy), f(PT * 0.75), f(px0 - size * 0.4), f(gy + size * 0.35), f(size), trim_number(v));
+            }
+            v += step;
+        }
+        let along = |i: f64| if horizontal { py0 + (py1 - py0) * i / n as f64 } else { px0 + (px1 - px0) * i / n as f64 };
+        let to = |v: f64| {
+            let t = (v - lo) / (hi - lo);
+            if horizontal { px0 + t * (px1 - px0) } else { py1 - t * (py1 - py0) }
+        };
+        for (i, cat) in chart.categories.iter().enumerate() {
+            let mid = along(i as f64 + 0.5);
+            if horizontal {
+                let _ = write!(self.out, r##"<text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{soft}" text-anchor="end">{}</text>"##, f(px0 - size * 0.4), f(mid + size * 0.35), f(size), esc(cat));
+            } else {
+                let _ = write!(self.out, r##"<text x="{}" y="{}" font-family="{font}" font-size="{}" fill="{soft}" text-anchor="middle">{}</text>"##, f(mid), f(py1 + size * 1.2), f(size), esc(cat));
+            }
+        }
+        let count = chart.series.len().max(1) as f64;
+        for (s, (_, values)) in chart.series.iter().enumerate() {
+            let colour = &accents[s % 6];
+            if chart.kind == Kind::Line {
+                let points: Vec<String> = values.iter().enumerate().map(|(i, v)| format!("{},{}", f(along(i as f64 + 0.5)), f(to(*v)))).collect();
+                let _ = write!(self.out, r##"<polyline points="{}" fill="none" stroke="{colour}" stroke-width="{}" stroke-linejoin="round" stroke-linecap="round"/>"##, points.join(" "), f(PT * 2.25));
+                continue;
+            }
+            for (i, v) in values.iter().enumerate() {
+                let band = along(1.0) - along(0.0);
+                let inner = band / (count + 1.0);
+                let start = along(i as f64) + inner / 2.0 + inner * s as f64;
+                let (a, b) = (to(0.0f64.max(lo)), to(*v));
+                if horizontal {
+                    let _ = write!(self.out, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{colour}"/>"##, f(a.min(b)), f(start), f((b - a).abs()), f(inner * 0.9));
+                } else {
+                    let _ = write!(self.out, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{colour}"/>"##, f(start), f(a.min(b)), f(inner * 0.9), f((b - a).abs()));
+                }
+            }
+        }
+        true
     }
 
     /// A table: its grid, cell fills from the cells or from the default
@@ -1258,4 +1366,16 @@ mod tests {
         usvg::Tree::from_str(&turned, &usvg::Options::default()).expect("valid svg");
     }
 
+}
+
+/// A round step for an axis: 1, 2 or 5 times a power of ten.
+fn nice_step(raw: f64) -> f64 {
+    let power = 10f64.powf(raw.log10().floor());
+    let m = raw / power;
+    power * if m <= 1.0 { 1.0 } else if m <= 2.0 { 2.0 } else if m <= 5.0 { 5.0 } else { 10.0 }
+}
+
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

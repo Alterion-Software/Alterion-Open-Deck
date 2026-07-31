@@ -69,7 +69,7 @@ pub fn offered(path: &Path, mode: Browse) -> bool {
     match mode {
         Browse::Open => OPEN_ENDINGS.contains(&e.as_str()),
         Browse::Save => DECK_ENDINGS.contains(&e.as_str()),
-        Browse::Picture => PICTURE_ENDINGS.contains(&e.as_str()),
+        Browse::Picture => PICTURE_ENDINGS.contains(&e.as_str()) || adk_core::media::is_media(&e),
         Browse::Export(Export::Pdf | Export::Handouts) => e == "pdf",
         Browse::Export(Export::Png) => e == "png",
         Browse::Export(Export::Jpeg) => e == "jpg" || e == "jpeg",
