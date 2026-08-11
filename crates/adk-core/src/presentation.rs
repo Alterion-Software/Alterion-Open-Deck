@@ -144,8 +144,11 @@ pub struct Presentation {
     pub master_view: bool,
     /// While in Slide Master view: the real slides and sections, put back
     /// when it closes. Kept here so undo carries them with the rest.
-    pub stash: Option<Arc<(Vec<Arc<Slide>>, Vec<Section>)>>,
+    pub stash: Option<Arc<Stash>>,
 }
+
+/// The real slides and sections, kept aside while Slide Master view shows.
+pub type Stash = (Vec<Arc<Slide>>, Vec<Section>);
 
 /// Why a slide operation could not be done.
 #[derive(Debug, Clone, PartialEq, Eq)]

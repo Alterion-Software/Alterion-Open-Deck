@@ -1588,8 +1588,6 @@ impl AppState {
         self.insert("Insert Table", |id| edit::new_table(id, rows, cols, xfrm));
     }
 
-    /// Insert a picture from a file, at its own proportions and no larger
-    /// than most of the slide.
     // ---- insert: chart, icons, equation, media, SmartArt ----------------------
 
     /// Insert > Chart: a chart of `kind` with sample data, centred.
@@ -1801,6 +1799,8 @@ impl AppState {
         self.selected = made;
     }
 
+    /// Insert a picture from a file, at its own proportions and no larger
+    /// than most of the slide.
     pub fn insert_picture(&mut self, path: &Path) {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,

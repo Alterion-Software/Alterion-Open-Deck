@@ -1123,7 +1123,7 @@ impl Backstage {
             }, cx))
             .child(opt_note("Misspelled words get a red underline. Right-click one for suggestions, or use Review > Spelling to go through the deck.", cx))
             .child(opt_head("Custom dictionary", false, cx))
-            .child(opt_note(&format!("{words} word{} added to the dictionary.", if words == 1 { "" } else { "s" }), cx))
+            .child(opt_note(format!("{words} word{} added to the dictionary.", if words == 1 { "" } else { "s" }), cx))
             .child(link_button("opt-dictionary-clear", "Clear the custom dictionary", cx, move |_, cx| {
                 clear.edit(cx, |s| s.prefs.dictionary.clear())
             }))

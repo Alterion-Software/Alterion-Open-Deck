@@ -1269,6 +1269,19 @@ pub fn shape_font(pres: &Presentation, index: usize, id: u32) -> Option<(String,
     Some((ctx.typeface(&style.latin), f64::from(style.size) / 100.0, style.bold, style.italic, style.underline))
 }
 
+/// A round step for an axis: 1, 2 or 5 times a power of ten.
+fn nice_step(raw: f64) -> f64 {
+    let power = 10f64.powf(raw.log10().floor());
+    let m = raw / power;
+    power * if m <= 1.0 { 1.0 } else if m <= 2.0 { 2.0 } else if m <= 5.0 { 5.0 } else { 10.0 }
+}
+
+fn trim_number(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1366,16 +1379,4 @@ mod tests {
         usvg::Tree::from_str(&turned, &usvg::Options::default()).expect("valid svg");
     }
 
-}
-
-/// A round step for an axis: 1, 2 or 5 times a power of ten.
-fn nice_step(raw: f64) -> f64 {
-    let power = 10f64.powf(raw.log10().floor());
-    let m = raw / power;
-    power * if m <= 1.0 { 1.0 } else if m <= 2.0 { 2.0 } else if m <= 5.0 { 5.0 } else { 10.0 }
-}
-
-fn trim_number(v: f64) -> String {
-    let s = format!("{v:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

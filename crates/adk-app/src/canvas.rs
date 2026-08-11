@@ -1293,10 +1293,14 @@ impl Render for Canvas {
 /// The grid objects snap to: one twelfth of an inch, PowerPoint's default.
 const GRID: f64 = 76_200.0;
 
+/// Where a move snaps to: the x and y it lands on, and the guide lines to
+/// show (vertical or not, at what position).
+type Snapped = (f64, f64, Vec<(bool, f64)>);
+
 /// Snap a box being moved (x, y, w, h, EMU) to the edges and centres of the
 /// other shapes and the slide (smart guides), else to the grid. Gives the
 /// adjustment in x and y and the guide lines to show (vertical, at).
-fn snap_move(b: (f64, f64, f64, f64), others: &[(f64, f64, f64, f64)], slide: (f64, f64), tolerance: f64, grid: Option<f64>) -> Option<(f64, f64, Vec<(bool, f64)>)> {
+fn snap_move(b: (f64, f64, f64, f64), others: &[(f64, f64, f64, f64)], slide: (f64, f64), tolerance: f64, grid: Option<f64>) -> Option<Snapped> {
     let mut xs: Vec<f64> = vec![0.0, slide.0 / 2.0, slide.0];
     let mut ys: Vec<f64> = vec![0.0, slide.1 / 2.0, slide.1];
     for o in others {

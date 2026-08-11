@@ -21,6 +21,10 @@ use gpui::{Context, FocusHandle, KeyDownEvent, MouseButton, RenderImage, Window,
 use crate::state::{AppState, Edit, Pointer, ShowMode};
 use crate::workspace::Shared;
 
+/// An animated shape drawn alone: its id, its picture, and its box in
+/// shares of the slide (x, y, width, height).
+type Layer = (u32, Arc<RenderImage>, (f32, f32, f32, f32));
+
 pub struct SlideShow {
     shared: Shared,
     focus: FocusHandle,
@@ -34,7 +38,7 @@ pub struct SlideShow {
     ticking: bool,
     /// The animated shapes of the slide shown, each drawn alone: id, picture,
     /// and its box in shares of the slide.
-    layers: Vec<(u32, Arc<RenderImage>, (f32, f32, f32, f32))>,
+    layers: Vec<Layer>,
     /// The next slide, for the presenter.
     next: Option<(usize, u64, Arc<RenderImage>)>,
     /// The pointer, in shares of the slide, for the laser.

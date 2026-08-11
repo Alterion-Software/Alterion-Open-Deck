@@ -74,7 +74,9 @@ fn streams(file: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
     let dir = chain(dir_start);
     let entries: Vec<(String, u8, u32, u64)> = dir
-        .chunks_exact(128)
+        .as_chunks::<128>()
+        .0
+        .iter()
         .map(|e| {
             let len = (u16_at(e, 64).unwrap_or(0) as usize).min(64);
             let name: Vec<u16> = (0..len.saturating_sub(2) / 2).filter_map(|i| u16_at(e, i * 2)).collect();
@@ -83,7 +85,7 @@ fn streams(file: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         .collect();
     let root = entries.first().ok_or_else(bad)?;
     let mini_stream = chain(root.2);
-    let minifat: Vec<u32> = chain(minifat_start).chunks_exact(4).filter_map(|c| u32_at(c, 0)).collect();
+    let minifat: Vec<u32> = chain(minifat_start).as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
     let mini_chain = |start: u32, size: u64| -> Vec<u8> {
         let mut out = Vec::new();
         let mut s = start;
@@ -149,7 +151,7 @@ const TEXT_BYTES: u16 = 0x0FA8;
 
 fn text_of(r: &Record) -> Option<String> {
     match r.kind {
-        TEXT_CHARS => Some(String::from_utf16_lossy(&r.body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())),
+        TEXT_CHARS => Some(String::from_utf16_lossy(&r.body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())),
         TEXT_BYTES => Some(r.body.iter().map(|b| char::from(*b)).collect()),
         _ => None,
     }

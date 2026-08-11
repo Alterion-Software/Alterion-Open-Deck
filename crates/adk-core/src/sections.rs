@@ -105,7 +105,7 @@ pub fn remove(pres: &mut Presentation, index: usize) {
             s.slide_ids.extend(gone.slide_ids);
         } else {
             let mut ids = gone.slide_ids;
-            ids.extend(s.slide_ids.drain(..));
+            ids.append(&mut s.slide_ids);
             s.slide_ids = ids;
         }
     }
