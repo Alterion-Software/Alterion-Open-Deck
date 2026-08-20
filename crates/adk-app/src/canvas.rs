@@ -92,6 +92,9 @@ impl Frame {
 
 pub struct Canvas {
     shared: Shared,
+    /// The text an input method is composing, as character positions in the
+    /// body being typed in.
+    marked: Option<(usize, usize)>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     rendered: Option<Rendered>,
     retired: Vec<Arc<RenderImage>>,
@@ -119,6 +122,7 @@ impl Canvas {
             shared: shared.clone(),
             bounds: Rc::new(Cell::new(Bounds::default())),
             rendered: None,
+            marked: None,
             retired: Vec::new(),
             drag: Drag::None,
             scroll: (0.0, 0.0),
@@ -997,6 +1001,19 @@ impl Render for Canvas {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::scroll_wheel))
             .child(canvas(move |b, _, _| cell.set(b), |_, _, _, _| {}).absolute().size_full());
+        // While typing in a shape, the platform's input method talks to this
+        // view: composition shows in the text, and its window sits by it.
+        if self.state().read(cx).editing.is_some() {
+            let focus = self.shared.canvas_focus.clone();
+            let me = cx.entity();
+            root = root.child(
+                canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                    window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, me.clone()), cx);
+                })
+                .absolute()
+                .size_full(),
+            );
+        }
 
         if let Some(r) = &self.rendered {
             root = root.child(
@@ -1338,6 +1355,125 @@ fn snap_move(b: (f64, f64, f64, f64), others: &[(f64, f64, f64, f64)], slide: (f
         None => to_grid(b.1),
     };
     Some((ax, ay, lines))
+}
+
+// ---------------------------------------------------------------- input method
+
+impl Canvas {
+    /// The text being typed in, flattened as the caret counts it.
+    fn typing_text(&self, cx: &gpui::App) -> Option<String> {
+        let s = self.state().read(cx);
+        let e = s.editing.as_ref()?;
+        Some(s.current()?.shape(e.shape)?.text()?.plain_text())
+    }
+
+    /// Select characters `a` to `b` of the text being typed in.
+    fn select_chars(&self, a: usize, b: usize, cx: &mut Context<Self>) {
+        self.state().edit(cx, |s| {
+            s.move_caret(a, false);
+            s.move_caret(b, true);
+        });
+    }
+}
+
+fn utf16_to_char(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in text.chars().enumerate() {
+        if units >= utf16 {
+            return i;
+        }
+        units += c.len_utf16();
+    }
+    text.chars().count()
+}
+
+fn char_to_utf16(text: &str, at: usize) -> usize {
+    text.chars().take(at).map(char::len_utf16).sum()
+}
+
+impl gpui::EntityInputHandler for Canvas {
+    fn text_for_range(&mut self, range: std::ops::Range<usize>, actual: &mut Option<std::ops::Range<usize>>, _: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let text = self.typing_text(cx)?;
+        let (a, b) = (utf16_to_char(&text, range.start), utf16_to_char(&text, range.end));
+        actual.replace(char_to_utf16(&text, a)..char_to_utf16(&text, b));
+        Some(text.chars().skip(a).take(b.saturating_sub(a)).collect())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, cx: &mut Context<Self>) -> Option<gpui::UTF16Selection> {
+        let text = self.typing_text(cx)?;
+        let e = self.state().read(cx).editing.clone()?;
+        let (a, b) = e.range();
+        Some(gpui::UTF16Selection { range: char_to_utf16(&text, a)..char_to_utf16(&text, b), reversed: e.caret < e.anchor })
+    }
+
+    fn set_selected_text_range(&mut self, range: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.typing_text(cx) else { return };
+        self.select_chars(utf16_to_char(&text, range.start), utf16_to_char(&text, range.end), cx);
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        Some(self.typing_text(cx)?.encode_utf16().count())
+    }
+
+    fn marked_text_range(&self, _: &mut Window, cx: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        let text = self.typing_text(cx)?;
+        self.marked.map(|(a, b)| char_to_utf16(&text, a)..char_to_utf16(&text, b))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, range: Option<std::ops::Range<usize>>, new_text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self.typing_text(cx) else { return };
+        if let Some((a, b)) = self.marked.take().or_else(|| range.map(|r| (utf16_to_char(&text, r.start), utf16_to_char(&text, r.end)))) {
+            self.select_chars(a, b, cx);
+        }
+        if new_text.chars().any(|c| c.is_control() && c != '\n') {
+            return;
+        }
+        let new_text = new_text.to_string();
+        self.state().edit(cx, |s| s.type_text(&new_text));
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<std::ops::Range<usize>>,
+        new_text: &str,
+        selected: Option<std::ops::Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self.typing_text(cx) else { return };
+        let span = self.marked.or_else(|| range.map(|r| (utf16_to_char(&text, r.start), utf16_to_char(&text, r.end))));
+        if let Some((a, b)) = span {
+            self.select_chars(a, b, cx);
+        }
+        let start = self.state().read(cx).editing.as_ref().map_or(0, |e| e.range().0);
+        let new_text = new_text.to_string();
+        self.state().edit(cx, |s| s.type_text(&new_text));
+        let len = new_text.chars().count();
+        self.marked = (len > 0).then_some((start, start + len));
+        if let Some(sel) = selected {
+            let (a, b) = (utf16_to_char(&new_text, sel.start).min(len), utf16_to_char(&new_text, sel.end).min(len));
+            self.select_chars(start + a, start + b, cx);
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(&mut self, _: std::ops::Range<usize>, bounds: Bounds<Pixels>, _: &mut Window, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        // The candidate window goes by the shape being typed in.
+        let id = self.state().read(cx).editing.as_ref()?.shape;
+        let b = self.placed_box(id)?;
+        let (l, t) = self.frame.to_view(b.off.x.0 as f64, (b.off.y.0 + b.ext.cy.0) as f64);
+        Some(Bounds::new(gpui::point(bounds.origin.x + px(l), bounds.origin.y + px(t)), gpui::size(px(2.0), px(18.0))))
+    }
+
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
 }
 
 #[cfg(test)]
