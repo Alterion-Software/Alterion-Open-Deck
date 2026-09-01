@@ -20,11 +20,11 @@ impl Snapshot for Deck<'_> {
 
     fn write_to(&self, path: &Path) -> Result<(), String> {
         let bytes = adk_core::pptx::write(self.0, DeckKind::Presentation).map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes).map_err(|e| e.to_string())
+        alterion_fs::write(path, bytes).map_err(|e| e.to_string())
     }
 
     fn opens(path: &Path) -> bool {
-        std::fs::read(path).ok().is_some_and(|bytes| adk_core::pptx::read(&bytes).is_ok())
+        alterion_fs::read(path).ok().is_some_and(|bytes| adk_core::pptx::read(&bytes).is_ok())
     }
 }
 

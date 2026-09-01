@@ -183,7 +183,7 @@ impl Workspace {
         let state = self.state().clone();
         state.edit(cx, |s| {
             s.account_page_opened = false;
-            s.account_checked_at = Some(std::time::Instant::now());
+            s.account_checked_at = Some(web_time::Instant::now());
         });
         crate::account::refresh_account(&state, cx);
     }

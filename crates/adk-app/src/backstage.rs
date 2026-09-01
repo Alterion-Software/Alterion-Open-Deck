@@ -227,7 +227,7 @@ impl Backstage {
         if due {
             let state = self.state().clone();
             cx.defer(move |cx| {
-                state.edit(cx, |s| s.account_checked_at = Some(std::time::Instant::now()));
+                state.edit(cx, |s| s.account_checked_at = Some(web_time::Instant::now()));
                 crate::account::refresh_account(&state, cx);
             });
         }
@@ -378,12 +378,16 @@ impl Backstage {
             ("Words", words.to_string()),
             ("Slides with notes", notes.to_string()),
         ];
-        let on_disk = s.path.as_ref().and_then(|p| std::fs::metadata(p).ok());
+        let on_disk = s.path.as_ref().and_then(|p| alterion_fs::metadata(p).ok());
         let size = on_disk.as_ref().map(|m| kilobytes(m.len())).unwrap_or_else(|| "-".to_string());
         let modified = on_disk
             .as_ref()
             .and_then(|m| m.modified().ok())
-            .map(|time| chrono::DateTime::<chrono::Local>::from(time).format("%-d %B %Y, %H:%M").to_string())
+            // By way of the epoch: the browser's disk keeps web_time's
+            // SystemTime, which chrono does not convert from.
+            .and_then(|time| time.duration_since(web_time::SystemTime::UNIX_EPOCH).ok())
+            .and_then(|since| chrono::DateTime::from_timestamp_millis(i64::try_from(since.as_millis()).ok()?))
+            .map(|time| time.with_timezone(&chrono::Local).format("%-d %B %Y, %H:%M").to_string())
             .unwrap_or_else(|| "-".to_string());
         let (w, h) = (pres.slide_size.cx.0 as f64 / 914_400.0, pres.slide_size.cy.0 as f64 / 914_400.0);
         let properties = vec![
@@ -723,8 +727,11 @@ impl Backstage {
         }
         let target = ending_with(Path::new(&typed), "pdf", &["pdf"]);
         let document = self.print_document(cx);
-        self.print_message = Some(match std::fs::write(&target, document) {
-            Ok(()) => format!("Saved {}", target.display()),
+        self.print_message = Some(match alterion_fs::write(&target, document) {
+            Ok(()) => {
+                crate::state::delivered(&target);
+                format!("Saved {}", target.display())
+            }
             Err(why) => format!("Could not save the PDF: {why}"),
         });
         cx.notify();
@@ -1453,7 +1460,7 @@ impl Backstage {
                             .child(Button::new("account-refresh", "Refresh").disabled(busy).on_click(move |_, _, cx| {
                                 // Stamped here so the automatic triggers do
                                 // not immediately ask again on top of this.
-                                refresh.edit(cx, |s| s.account_checked_at = Some(std::time::Instant::now()));
+                                refresh.edit(cx, |s| s.account_checked_at = Some(web_time::Instant::now()));
                                 crate::account::refresh_account(&refresh, cx);
                             }))
                             .child(

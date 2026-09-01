@@ -11,6 +11,8 @@ name = "alterion-open-deck"
 path = "src/main.rs"
 
 [dependencies]
+# std::fs on the desktop; a disk kept in IndexedDB in the browser build.
+alterion-fs = { path = "../../../alterion-open-app-shell/crates/alterion-fs" }
 # The shared base of the Alterion applications: window chrome, theme, icons,
 # controls, the ribbon and File menu frames, the account, updates, handoff,
 # recovery, settings and the launcher. Beside this repository, by path.
@@ -21,8 +23,25 @@ chrono.workspace = true
 serde_json.workspace = true
 gpui = "0.3.0"
 # `wayland` and `x11` are off by default, and without either one gpui falls
-# back to its headless backend: the process runs and no window appears.
-gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }
+# back to its headless backend: the process runs and no window appears. The
+# default feature is only the browser build's worker threads, which need
+# SharedArrayBuffer (and so COOP and COEP headers) and a nightly compiler, so
+# it is off: the browser build runs single threaded.
+gpui_platform = { version = "0.3.0", default-features = false, features = ["wayland", "x11"] }
 # The frames gpui's images are made of; the slide is drawn by adk-render and
 # handed over as pixels.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+# std::time::Instant on the desktop (re-exported, the same type); the
+# browser's clock in a wasm build, where std's panics.
+web-time = "1.1"
+
+# The browser build: the page, its storage, its file pickers and downloads.
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys = "0.3"
+gpui_platform_web = { version = "0.3.0", default-features = false }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["console"] }
+# Picture exports are a folder of files; the browser hands them over as one
+# archive rather than a download per slide. The same zip adk-core reads with.
+zip = { version = "9", default-features = false, features = ["deflate"] }

@@ -24,10 +24,10 @@ fn sources() -> Vec<PathBuf> {
     ]
     .iter()
     .map(PathBuf::from)
-    .filter(|p| p.exists())
+    .filter(|p| alterion_fs::path_exists(p))
     .collect();
     for directory in ["/usr/share/hunspell", "/usr/share/myspell/dicts", "/usr/share/myspell"] {
-        let Ok(entries) = std::fs::read_dir(directory) else { continue };
+        let Ok(entries) = alterion_fs::read_dir(directory) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
             let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -39,7 +39,7 @@ fn sources() -> Vec<PathBuf> {
     // Open Project's downloaded dictionaries, when it has fetched some.
     if let Some(root) = crate::settings::config_root()
         && let Some(parent) = root.parent()
-        && let Ok(entries) = std::fs::read_dir(parent.join("alterion-open-project").join("dictionaries"))
+        && let Ok(entries) = alterion_fs::read_dir(parent.join("alterion-open-project").join("dictionaries"))
     {
         found.extend(entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "dic")));
     }
@@ -47,7 +47,7 @@ fn sources() -> Vec<PathBuf> {
 }
 
 fn words_from(path: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(text) = alterion_fs::read_to_string(path) else { return Vec::new() };
     let dic = path.extension().is_some_and(|e| e == "dic");
     text.lines()
         .skip(usize::from(dic))
@@ -67,31 +67,40 @@ fn assemble() -> Vec<String> {
     if !words.is_empty()
         && let Some(path) = cache_path()
         && let Some(parent) = path.parent()
-        && std::fs::create_dir_all(parent).is_ok()
+        && alterion_fs::create_dir_all(parent).is_ok()
     {
-        let _ = std::fs::write(&path, words.join("\n"));
+        let _ = alterion_fs::write(&path, words.join("\n"));
     }
     words
 }
 
 /// Build or read the dictionary on a thread of its own, with the words the
 /// user added.
+#[cfg(not(target_family = "wasm"))]
 pub fn load_in_background(added: Vec<String>) {
-    std::thread::Builder::new()
-        .name("dictionary".into())
-        .spawn(move || {
-            let cached = cache_path().and_then(|p| std::fs::read_to_string(p).ok()).filter(|t| !t.trim().is_empty());
-            let words: Vec<String> = match cached {
-                Some(text) => text.lines().map(String::from).collect(),
-                None => assemble(),
-            };
-            let mut dictionary = Dictionary::from_words(words);
-            for w in &added {
-                dictionary.add(w);
-            }
-            let _ = DICTIONARY.set(RwLock::new(dictionary));
-        })
-        .ok();
+    std::thread::Builder::new().name("dictionary".into()).spawn(move || load(added)).ok();
+}
+
+/// The browser build has no threads and no word lists of the machine's, so
+/// the dictionary is whatever the page's disk has cached plus the words the
+/// user added, read at once. With neither, nothing is marked.
+#[cfg(target_family = "wasm")]
+pub fn load_in_background(added: Vec<String>) {
+    load(added);
+}
+
+fn load(added: Vec<String>) {
+    let cached = cache_path().and_then(|p| alterion_fs::read_to_string(p).ok()).filter(|t| !t.trim().is_empty());
+    let words: Vec<String> = match cached {
+        Some(text) => text.lines().map(String::from).collect(),
+        None if cfg!(target_family = "wasm") => Vec::new(),
+        None => assemble(),
+    };
+    let mut dictionary = Dictionary::from_words(words);
+    for w in &added {
+        dictionary.add(w);
+    }
+    let _ = DICTIONARY.set(RwLock::new(dictionary));
 }
 
 /// Run `f` with the dictionary, once it has loaded.

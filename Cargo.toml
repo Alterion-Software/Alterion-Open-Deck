@@ -26,6 +26,16 @@ opt-level = 0
 # file and a line.
 debug = 1
 
+# The browser build (web/build.sh --release). Its own profile, so nothing
+# about the native release build changes.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
 # gpui 0.3.0 needs nightly: `str::trim_prefix` in gpui-macros and `mem::DropGuard`
 # in gpui, both unstable on stable rustc (rust-lang/rust#142312, #144426). The
 # patched copies live once, in the shell every Alterion application is built

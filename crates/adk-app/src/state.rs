@@ -322,7 +322,7 @@ pub struct Show {
     /// Past the last slide: the black end screen, when Options say so.
     pub ended: bool,
     /// When the slide came up, for its transition and its timing.
-    pub since: std::time::Instant,
+    pub since: web_time::Instant,
     /// The slide before, for the transition to come from.
     pub from: Option<usize>,
     /// The slide the show was started from, to go back to after.
@@ -330,10 +330,10 @@ pub struct Show {
     /// Full screen, Reading View in the window, or Presenter View.
     pub mode: ShowMode,
     /// When the show began, for the presenter's timer.
-    pub started: std::time::Instant,
+    pub started: web_time::Instant,
     /// Clicks played on this slide's animations, and when the last landed.
     pub click: usize,
-    pub click_since: std::time::Instant,
+    pub click_since: web_time::Instant,
     /// Rehearse Timings: how long each slide was shown, by index.
     pub rehearsed: Option<Vec<(usize, u32)>>,
     /// Pen strokes drawn on the slide, in shares of its width and height.
@@ -468,7 +468,7 @@ pub struct AppState {
     pub working: Option<Working>,
     pub cloud_message: Option<String>,
     pub account_page_opened: bool,
-    pub account_checked_at: Option<std::time::Instant>,
+    pub account_checked_at: Option<web_time::Instant>,
 }
 
 /// What an unsaved, unnamed presentation is called, as PowerPoint calls its
@@ -595,7 +595,7 @@ impl AppState {
     /// Open a presentation. A template opens as a new, untitled presentation
     /// built on it, as PowerPoint does.
     pub fn open_deck(&mut self, path: PathBuf) {
-        let read = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_deck(&path, &bytes));
+        let read = alterion_fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| read_deck(&path, &bytes));
         match read {
             Ok(pres) => {
                 self.push_recent(&path);
@@ -636,13 +636,18 @@ impl AppState {
         };
         let bytes = if odp { adk_core::odp::write(&self.pres) } else { adk_core::pptx::write(&self.pres, kind).map_err(|e| e.to_string()) };
         let written = bytes
-            .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
+            .and_then(|bytes| alterion_fs::write(&path, bytes).map_err(|e| e.to_string()));
         match written {
             Ok(()) => {
                 self.status = format!("Saved to {}", path.display());
                 self.backstage_message = Some(format!("Saved {}", path.display()));
                 self.saved_generation = self.generation;
                 self.push_recent(&path);
+                // The embedding page hears of every save, and a page that is
+                // not embedded downloads it: the page's disk is not where
+                // anyone keeps their work.
+                #[cfg(target_family = "wasm")]
+                crate::web::saved(&path);
                 self.path = Some(path);
                 self.kind = kind;
                 crate::recovery::discard();
@@ -676,7 +681,7 @@ impl AppState {
     }
 
     pub fn recover(&mut self, found: crate::recovery::Recovered) {
-        let read = std::fs::read(&found.snapshot).map_err(|e| e.to_string()).and_then(|b| read_deck(&found.snapshot, &b));
+        let read = alterion_fs::read(&found.snapshot).map_err(|e| e.to_string()).and_then(|b| read_deck(&found.snapshot, &b));
         match read {
             Ok(pres) => {
                 self.replace_deck(pres, found.origin.clone(), DeckKind::Presentation);
@@ -1133,7 +1138,7 @@ impl AppState {
             self.insert_picture(path);
             return;
         }
-        let bytes = match std::fs::read(path) {
+        let bytes = match alterion_fs::read(path) {
             Ok(b) => b,
             Err(e) => {
                 self.note(format!("Could not read the picture: {e}"));
@@ -1697,7 +1702,7 @@ impl AppState {
     /// Insert > Video or Audio: the file, shown by a poster with a play
     /// mark, played in the slide show by the system's player.
     pub fn insert_media(&mut self, path: &Path) {
-        let bytes = match std::fs::read(path) {
+        let bytes = match alterion_fs::read(path) {
             Ok(b) => b,
             Err(why) => {
                 self.note(format!("Could not read {}: {why}", path.display()));
@@ -1731,9 +1736,14 @@ impl AppState {
         let Some(part) = adk_core::media::part_of(&self.pres, index, id) else { return false };
         let Some(bytes) = self.pres.package.get(&part).map(<[u8]>::to_vec) else { return false };
         let name = part.rsplit('/').next().unwrap_or("media.mp4").to_string();
+        // A page cannot start the system's player, so the browser build hands
+        // the file over as a download for the person to play.
+        #[cfg(target_family = "wasm")]
+        return alterion_shell::web::download(&name, "application/octet-stream", &bytes).is_ok();
+        #[cfg_attr(target_family = "wasm", allow(unreachable_code))]
         let dir = std::env::temp_dir().join("alterion-open-deck-media");
         let path = dir.join(name);
-        if std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, bytes)).is_err() {
+        if alterion_fs::create_dir_all(&dir).and_then(|_| alterion_fs::write(&path, bytes)).is_err() {
             return false;
         }
         let opener = if cfg!(target_os = "macos") {
@@ -1802,7 +1812,7 @@ impl AppState {
     /// Insert a picture from a file, at its own proportions and no larger
     /// than most of the slide.
     pub fn insert_picture(&mut self, path: &Path) {
-        let bytes = match std::fs::read(path) {
+        let bytes = match alterion_fs::read(path) {
             Ok(bytes) => bytes,
             Err(why) => {
                 self.dialog = Some(Dialog::Message { title: "Could not insert the picture".into(), body: why.to_string() });
@@ -2752,7 +2762,7 @@ impl AppState {
             return;
         }
         self.context_menu = None;
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         self.show = Some(Show {
             slide: from,
             black: false,
@@ -2791,12 +2801,12 @@ impl AppState {
         let clicks = self.pres.slides.get(show.slide).and_then(|s| s.timing.as_ref()).map_or(0, |t| adk_core::timing::schedule(&t.sequence).1);
         if forward && show.click < clicks {
             show.click += 1;
-            show.click_since = std::time::Instant::now();
+            show.click_since = web_time::Instant::now();
             return;
         }
         if !forward && show.click > 0 {
             show.click -= 1;
-            show.click_since = std::time::Instant::now() - std::time::Duration::from_secs(3600);
+            show.click_since = web_time::Instant::now() - std::time::Duration::from_secs(3600);
             return;
         }
         let leaving = (show.slide, show.since.elapsed().as_millis() as u32);
@@ -2824,7 +2834,7 @@ impl AppState {
         }
         show.from = Some(show.slide);
         show.slide = at as usize;
-        show.since = std::time::Instant::now();
+        show.since = web_time::Instant::now();
         show.click_since = show.since;
         // Going back lands on the slide with its animations played.
         show.click = if forward {
@@ -2840,7 +2850,7 @@ impl AppState {
         {
             show.from = Some(show.slide);
             show.slide = index;
-            show.since = std::time::Instant::now();
+            show.since = web_time::Instant::now();
         }
     }
 
@@ -3389,12 +3399,12 @@ fn recent_path() -> Option<PathBuf> {
 
 fn load_recent() -> Vec<RecentEntry> {
     let Some(path) = recent_path() else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(text) = alterion_fs::read_to_string(path) else { return Vec::new() };
     let Ok(paths) = serde_json::from_str::<Vec<String>>(&text) else { return Vec::new() };
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|p| p.exists())
+        .filter(|p| alterion_fs::path_exists(p))
         .map(|path| RecentEntry {
             name: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| UNTITLED.into()),
             path,
@@ -3405,17 +3415,27 @@ fn load_recent() -> Vec<RecentEntry> {
 fn save_recent(entries: &[RecentEntry]) {
     let Some(path) = recent_path() else { return };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = alterion_fs::create_dir_all(parent);
     }
     let paths: Vec<String> = entries.iter().map(|e| e.path.to_string_lossy().to_string()).collect();
     if let Ok(text) = serde_json::to_string_pretty(&paths) {
-        let _ = std::fs::write(path, text);
+        let _ = alterion_fs::write(path, text);
     }
+}
+
+/// A file was written on the person's behalf: an export, a PDF. In the
+/// browser it is handed over as a download, since the page's own disk is not
+/// somewhere they can reach, and the embedding page hears of it.
+pub fn delivered(path: &Path) {
+    #[cfg(target_family = "wasm")]
+    crate::web::delivered(path);
+    #[cfg(not(target_family = "wasm"))]
+    let _ = path;
 }
 
 /// A name beside `path` that is not taken: `deck.pptx` becomes `deck (1).pptx`.
 pub fn free_name_beside(path: &Path) -> Option<PathBuf> {
-    if !path.exists() {
+    if !alterion_fs::path_exists(path) {
         return Some(path.to_path_buf());
     }
     let parent = path.parent().unwrap_or(Path::new("."));
@@ -3428,7 +3448,7 @@ pub fn free_name_beside(path: &Path) -> Option<PathBuf> {
             name.push_str(extension);
         }
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        if !alterion_fs::path_exists(&candidate) {
             return Some(candidate);
         }
     }
@@ -3436,6 +3456,10 @@ pub fn free_name_beside(path: &Path) -> Option<PathBuf> {
 }
 
 pub fn home_dir() -> Option<PathBuf> {
+    // The browser's disk has one user, and this is their folder.
+    #[cfg(target_family = "wasm")]
+    return Some(PathBuf::from(alterion_fs::WEB_HOME));
+    #[cfg_attr(target_family = "wasm", allow(unreachable_code))]
     let names: &[&str] = if cfg!(windows) { &["USERPROFILE", "HOME"] } else { &["HOME", "USERPROFILE"] };
     for name in names {
         if let Some(value) = std::env::var_os(name) {
@@ -3451,7 +3475,7 @@ pub fn home_dir() -> Option<PathBuf> {
 pub fn documents_dir() -> PathBuf {
     let Some(home) = home_dir() else { return PathBuf::from(".") };
     let documents = home.join("Documents");
-    if documents.is_dir() { documents } else { home }
+    if alterion_fs::is_dir(&documents) { documents } else { home }
 }
 
 pub fn browser_roots() -> Vec<(String, PathBuf)> {
@@ -3584,14 +3608,14 @@ mod tests {
         let mut s = fresh();
         s.new_slide(None);
         let dir = std::env::temp_dir().join(format!("adk-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        alterion_fs::create_dir_all(&dir).unwrap();
         let path = dir.join("deck.pptx");
         s.save_deck(path.clone());
         assert!(!s.dirty());
         let mut t = fresh();
         t.open_deck(path);
         assert_eq!(t.pres.slides.len(), 2);
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = alterion_fs::remove_dir_all(dir);
     }
 
     #[test]
