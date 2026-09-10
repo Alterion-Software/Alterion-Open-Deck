@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alterion Open Deck</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1f22; }
+</style>
+</head>
+<body>
+<script type="module">
+  import { boot } from "./adk-host.js";
+  // A presentation to open can be named in the address: index.html?deck=URL,
+  // and the renderer forced with ?backend=webgl or ?backend=webgpu (the
+  // default picks). A host page that loads this in an iframe names its own
+  // origin with ?origin=https://... to talk to it through postMessage (see
+  // adk-host.js); it keeps the files itself, so nothing is downloaded unless
+  // it also passes ?downloads=1.
+  const query = new URLSearchParams(location.search);
+  const origin = query.get("origin");
+  boot({
+    deckUrl: query.get("deck"),
+    backend: query.get("backend") || "best",
+    downloads: query.has("downloads") ? query.get("downloads") !== "0" : !origin,
+    bridge: origin ? { origin } : undefined,
+  });
+</script>
+</body>
+</html>

@@ -165,7 +165,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Launcher | done | `adk-launcher` |
 | CI workflow | done | `.github/workflows/ci.yml` |
 | Packaging (installers) | done (install.sh; tarball, .deb, .rpm, AppImage, AUR; macOS .dmg; Windows NSIS installer; release workflow; signing keys and secrets still to be set) | `install.sh`, `packaging/`, `.github/workflows/release.yml` |
-| Web (wasm) build and host bridge | missing | |
+| Web (wasm) build and host bridge | partial (compiles and links for wasm32 on gpui's web platform, single threaded; files on the page's IndexedDB disk; Upload in Open and Insert Picture, drop to open; Save and every export handed to the page and downloaded, picture exports as one .zip; host API and postMessage bridge: openDeck, newDeck, deckBytes (.pptx/.odp), deckStatus, save, downloadDeck, events ready, save, change, error. Not yet run in a browser: web/build.sh needs a wasm-bindgen CLI matching Cargo.lock. Off in the browser: the system's word lists for spelling (only cached and added words), playing media (downloaded instead), the launcher handoff; Print goes through the browser's print dialog, as the shell does it) | `adk-app/src/web.rs`, `web/`, `.github/workflows/wasm.yml` |
 
 ## Known limits of the renderer
 

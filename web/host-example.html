@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alterion Open Deck in a host page</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+  body { display: grid; grid-template-columns: 1fr 280px; }
+  iframe { width: 100%; height: 100%; border: 0; }
+  aside { padding: 12px; border-left: 1px solid #ccc; overflow: auto; }
+  pre { white-space: pre-wrap; font-size: 12px; }
+  button { margin: 0 6px 6px 0; }
+</style>
+</head>
+<body>
+<!--
+  An example host on another origin. It loads the application in an iframe
+  with ?origin= set to its own origin, and talks to it through postMessage:
+  calls go in as { adk: 1, id, method, args }, answers and events come back.
+  Serve the application on one origin and open this page from another, for
+  example http://localhost:8765/host-example.html?app=http://127.0.0.1:8765
+-->
+<iframe id="app" allow="clipboard-read; clipboard-write"></iframe>
+<aside>
+  <h3>Presentation</h3>
+  <input type="file" id="pick" accept=".pptx,.potx,.ppsx,.odp,.ppt">
+  <p>
+    <button id="status">Status</button>
+    <button id="pptx">Get .pptx</button>
+    <button id="odp">Get .odp</button>
+    <button id="save">Save</button>
+  </p>
+  <pre id="state">not ready</pre>
+  <h3>Events</h3>
+  <pre id="log"></pre>
+</aside>
+<script type="module">
+  const appOrigin = new URLSearchParams(location.search).get("app") || location.origin;
+  const frame = document.getElementById("app");
+  frame.src = `${appOrigin}/index.html?origin=${encodeURIComponent(location.origin)}`;
+
+  const log = (line) => (document.getElementById("log").textContent += line + "\n");
+  const show = (value) => (document.getElementById("state").textContent = JSON.stringify(value, null, 1));
+  const waiting = new Map();
+  let next = 0;
+  const call = (method, ...args) =>
+    new Promise((resolve, reject) => {
+      const id = ++next;
+      waiting.set(id, { resolve, reject });
+      frame.contentWindow.postMessage({ adk: 1, id, method, args }, appOrigin);
+    });
+
+  // The host keeps the files: here, it offers them as downloads itself.
+  const keep = (name, bytes) => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([bytes]));
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  };
+
+  window.addEventListener("message", (event) => {
+    if (event.origin !== appOrigin || !event.data || event.data.adk !== 1) return;
+    const { id, result, error, event: name, detail } = event.data;
+    if (id !== undefined && waiting.has(id)) {
+      const { resolve, reject } = waiting.get(id);
+      waiting.delete(id);
+      error === undefined ? resolve(result) : reject(new Error(error));
+      return;
+    }
+    const brief = name === "save" ? { name: detail.name, bytes: detail.bytes.length } : detail;
+    log(`${name}${detail === undefined ? "" : " " + JSON.stringify(brief).slice(0, 200)}`);
+    if (name === "ready") window.hostReady = true;
+    if (name === "change") show(detail);
+    if (name === "save") keep(detail.name, detail.bytes);
+  });
+
+  document.getElementById("pick").addEventListener("change", async (event) => {
+    const file = event.target.files[0];
+    if (file) await call("openDeck", file.name, new Uint8Array(await file.arrayBuffer()));
+  });
+  document.getElementById("status").onclick = async () => show(await call("deckStatus"));
+  for (const format of ["pptx", "odp"]) {
+    document.getElementById(format).onclick = async () => {
+      const status = await call("deckStatus");
+      const stem = (status.name || "Presentation").replace(/\.[^.]+$/, "");
+      keep(`${stem}.${format}`, await call("deckBytes", format));
+    };
+  }
+  document.getElementById("save").onclick = async () => {
+    if (!(await call("save"))) log("save: never saved; use Get .pptx");
+  };
+  window.call = call;
+</script>
+</body>
+</html>
