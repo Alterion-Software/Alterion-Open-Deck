@@ -70,7 +70,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Type in place: caret, selection by mouse and Shift+keys, word and line movement, Enter, Shift+Enter, Tab list levels, double and triple click | done | `canvas.rs`, `adk-core/src/typing.rs` |
 | Text box grows with its text | done | `state.rs` |
 | Input method (IME) composition | done (the slide canvas is the platform's input handler while typing: composition shows in the text and commits in place; the candidate window sits under the shape, not at the caret; not yet tried with a real IME on each platform) | `adk-app/src/canvas.rs` |
-| Spell check as you type | missing | |
+| Spell check as you type | done (red underline from the machine's word lists; see Review) | `adk-app/src/canvas.rs`, `adk-core/src/spelling.rs` |
 | Smart guides, snap to grid | done (edges and centres of other shapes and the slide; grid of 1/12 inch) | `adk-app/src/canvas.rs` (`snap_move`) |
 
 ## Insert
