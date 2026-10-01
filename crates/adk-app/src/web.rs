@@ -66,6 +66,9 @@ impl Options {
 pub fn start(options: JsValue) {
     gpui_platform::web_init();
     std::panic::set_hook(Box::new(crashed));
+    // The page has no system fonts for slides to be drawn in: the shell's
+    // own face is handed to the renderer, before it first measures text.
+    adk_render::fonts::add_font(alterion_shell::fonts::UI.to_vec());
     listen_for_drops();
     alterion_shell::identity::init(&crate::identity::IDENTITY);
     applog::start();
@@ -405,6 +408,19 @@ pub fn open_deck(name: String, bytes: Vec<u8>) -> Result<(), JsValue> {
     let path = documents().join(file);
     alterion_fs::write(&path, &bytes).map_err(|why| JsValue::from_str(&why.to_string()))?;
     with_state(move |s| s.guard(PendingAction::Open(path)))
+}
+
+/// For the smoke test (web/qa.py): type `text` into the current slide's
+/// title placeholder, as clicking it and typing would, and finish typing.
+#[wasm_bindgen(js_name = __typeForTesting)]
+pub fn type_for_testing(text: String) -> Result<bool, JsValue> {
+    with_state(move |s| {
+        let Some(id) = s.current().and_then(|sl| adk_core::edit::outline_shapes(sl).0) else { return false };
+        s.start_typing(id, None);
+        s.type_text(&text);
+        s.commit_typing();
+        s.current().and_then(|sl| sl.title()).is_some_and(|t| t.contains(&text))
+    })
 }
 
 /// Start a new presentation in one of the built-in themes (0 to 3), through

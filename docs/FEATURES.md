@@ -165,7 +165,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Launcher | done | `adk-launcher` |
 | CI workflow | done | `.github/workflows/ci.yml` |
 | Packaging (installers) | done (install.sh; tarball, .deb, .rpm, AppImage, AUR; macOS .dmg; Windows NSIS installer; release workflow; signing keys and secrets still to be set) | `install.sh`, `packaging/`, `.github/workflows/release.yml` |
-| Web (wasm) build and host bridge | partial (compiles and links for wasm32 on gpui's web platform, single threaded; files on the page's IndexedDB disk; Upload in Open and Insert Picture, drop to open; Save and every export handed to the page and downloaded, picture exports as one .zip; host API and postMessage bridge: openDeck, newDeck, deckBytes (.pptx/.odp), deckStatus, save, downloadDeck, events ready, save, change, error. Not yet run in a browser: web/build.sh needs a wasm-bindgen CLI matching Cargo.lock. Off in the browser: the system's word lists for spelling (only cached and added words), playing media (downloaded instead), the launcher handoff; Print goes through the browser's print dialog, as the shell does it) | `adk-app/src/web.rs`, `web/`, `.github/workflows/wasm.yml` |
+| Web (wasm) build and host bridge | done (builds with web/build.sh on wasm-bindgen 0.2.127, the same as Open Project; web/qa.py smoke test passes headless: load, new deck, type, .pptx and .odp bytes; slides are drawn in the shell's Inter face, the page having no system fonts; single threaded; media downloads instead of playing; spelling has only cached and added words; release-profile size not yet measured) | `adk-app/src/web.rs`, `web/` |
 
 ## Known limits of the renderer
 

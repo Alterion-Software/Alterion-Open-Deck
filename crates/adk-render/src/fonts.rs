@@ -24,9 +24,9 @@ pub fn database() -> Arc<Database> {
         }
         // What `sans-serif` and the rest mean when a typeface is missing.
         for (generic, choices) in [
-            ("sans", ["Liberation Sans", "Arimo", "DejaVu Sans", "Noto Sans", "Inter", "Arial"]),
-            ("serif", ["Liberation Serif", "Tinos", "DejaVu Serif", "Noto Serif", "Times New Roman", "Georgia"]),
-            ("mono", ["Liberation Mono", "Cousine", "DejaVu Sans Mono", "Noto Sans Mono", "Courier New", "Consolas"]),
+            ("sans", ["Liberation Sans", "Arimo", "DejaVu Sans", "Noto Sans", "Inter", "Inter Variable", "Arial"]),
+            ("serif", ["Liberation Serif", "Tinos", "DejaVu Serif", "Noto Serif", "Times New Roman", "Georgia", "Inter Variable"]),
+            ("mono", ["Liberation Mono", "Cousine", "DejaVu Sans Mono", "Noto Sans Mono", "Courier New", "Consolas", "Inter Variable"]),
         ] {
             if let Some(name) = choices.iter().find(|name| has_family(&db, name)) {
                 match generic {

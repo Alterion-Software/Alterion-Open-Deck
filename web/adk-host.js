@@ -96,6 +96,8 @@ export async function boot(options = {}) {
     onError: (listener) => on("error", listener),
     // Tests only: panic, to see the notice and the error event.
     __panicForTesting: () => wasm.__panicForTesting(),
+    // Tests only: type into the current slide's title.
+    __typeForTesting: (text) => wasm.__typeForTesting(String(text)),
   };
 
   if (options.bridge && options.bridge.origin) {
