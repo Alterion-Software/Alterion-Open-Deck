@@ -8,10 +8,15 @@
 //! Ctrl+P is the pen, Ctrl+L the laser pointer, Ctrl+A the arrow again, and
 //! E erases the ink.
 //!
-//! A slide with animations is drawn as its still shapes, with each animated
-//! shape a picture of its own over them, moved and faded as its effects
-//! say. Animated shapes therefore sit above the still ones while they play,
-//! whatever their order on the slide.
+//! A slide with animations is drawn in layers that keep the slide's order:
+//! everything under the first animated shape as one picture, then each
+//! animated shape alone (moved and faded as its effects say), with the still
+//! shapes between them as pictures of their own.
+//!
+//! Morph pairs shapes across the two slides (by a `!!` name, then the same
+//! name, then the same text) and moves each pair from its old box to its new
+//! one, cross-fading the two pictures, so fill and rotation change by a fade;
+//! everything unpaired fades.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +26,22 @@ use gpui::{Context, FocusHandle, KeyDownEvent, MouseButton, RenderImage, Window,
 use crate::state::{AppState, Edit, Pointer, ShowMode};
 use crate::workspace::Shared;
 
-/// An animated shape drawn alone: its id, its picture, and its box in
-/// shares of the slide (x, y, width, height).
-type Layer = (u32, Arc<RenderImage>, (f32, f32, f32, f32));
+/// A box in shares of the slide: x, y, width, height.
+type Share = (f32, f32, f32, f32);
+
+/// One layer over the slide's base picture: the animated shape it is (none
+/// for a run of still shapes), its picture, and its box.
+type Layer = (Option<u32>, Arc<RenderImage>, Share);
+
+/// Morph in progress: the slide before and after without their paired
+/// shapes, and each pair's two pictures and boxes.
+struct Morph {
+    from: usize,
+    to: usize,
+    before: Arc<RenderImage>,
+    after: Arc<RenderImage>,
+    pairs: Vec<(Arc<RenderImage>, Share, Arc<RenderImage>, Share)>,
+}
 
 pub struct SlideShow {
     shared: Shared,
@@ -39,6 +57,7 @@ pub struct SlideShow {
     /// The animated shapes of the slide shown, each drawn alone: id, picture,
     /// and its box in shares of the slide.
     layers: Vec<Layer>,
+    morph: Option<Morph>,
     /// The next slide, for the presenter.
     next: Option<(usize, u64, Arc<RenderImage>)>,
     /// The pointer, in shares of the slide, for the laser.
@@ -64,6 +83,7 @@ impl SlideShow {
             typed: String::new(),
             ticking: false,
             layers: Vec::new(),
+            morph: None,
             next: None,
             laser: None,
             stage_box: (0.0, 0.0, 1.0, 1.0),
@@ -213,11 +233,15 @@ impl Render for SlideShow {
         let sequence = self.state().read(cx).pres.slide(show.slide).and_then(|s| s.timing.as_ref()).map(|t| t.sequence.clone()).unwrap_or_default();
         let stale = self.current.as_ref().is_none_or(|(slide, g, d, _)| *slide != show.slide || *g != generation || *d != device);
         if stale {
-            let mut animated: Vec<u32> = sequence.iter().map(|e| e.shape).collect();
-            animated.dedup();
+            let animated: Vec<u32> = sequence.iter().map(|e| e.shape).collect();
+            // The slide's order from the first animated shape up: everything
+            // from there is drawn as layers, the rest is the base picture.
+            let order: Vec<u32> = self.state().read(cx).pres.slide(show.slide).map(|sl| sl.tree.iter().filter_map(|sh| sh.id()).collect()).unwrap_or_default();
+            let first = order.iter().position(|id| animated.contains(id)).unwrap_or(order.len());
+            let above: Vec<u32> = order[first..].to_vec();
             let drawn = {
                 let s = self.state().read(cx);
-                crate::pictures::slide_without(&s.pres, show.slide, f64::from(device), false, animated.clone())
+                crate::pictures::slide_without(&s.pres, show.slide, f64::from(device), false, above.clone())
             };
             if let Some((image, _)) = drawn {
                 let moved = self.current.as_ref().is_some_and(|(slide, ..)| *slide != show.slide);
@@ -237,17 +261,39 @@ impl Render for SlideShow {
             let s = self.state().read(cx);
             let (sw, sh) = (s.pres.slide_size.cx.0.max(1) as f32, s.pres.slide_size.cy.0.max(1) as f32);
             let per_inch = f64::from(device) / (f64::from(sw) / 914_400.0);
-            let mut seen = Vec::new();
-            for id in animated {
-                if seen.contains(&id) {
-                    continue;
+            let mut runs: Vec<(Option<u32>, Vec<u32>)> = Vec::new();
+            for id in above {
+                if animated.contains(&id) {
+                    runs.push((Some(id), vec![id]));
+                } else if let Some((None, still)) = runs.last_mut() {
+                    still.push(id);
+                } else {
+                    runs.push((None, vec![id]));
                 }
-                seen.push(id);
-                if let Some((svg, (x, y, cw, ch))) = adk_render::svg::shapes(&s.pres, show.slide, &[id], per_inch)
+            }
+            for (who, ids) in runs {
+                if let Some((svg, (x, y, cw, ch))) = adk_render::svg::shapes(&s.pres, show.slide, &ids, per_inch)
                     && let Some(image) = crate::pictures::image_of(&svg)
                 {
-                    self.layers.push((id, image, (x as f32 / sw, y as f32 / sh, cw as f32 / sw, ch as f32 / sh)));
+                    self.layers.push((who, image, (x as f32 / sw, y as f32 / sh, cw as f32 / sw, ch as f32 / sh)));
                 }
+            }
+        }
+        // Morph: built once per change of slide that has it.
+        let morphing = show.from.filter(|_| {
+            self.state().read(cx).pres.slide(show.slide).and_then(|sl| sl.transition.as_ref()).is_some_and(|t| t.kind.ends_with("morph"))
+        });
+        if self.morph.as_ref().map(|m| (m.from, m.to)) != morphing.map(|f| (f, show.slide)) {
+            if let Some(old) = self.morph.take() {
+                self.retired.push(old.before);
+                self.retired.push(old.after);
+                for (a, _, b, _) in old.pairs {
+                    self.retired.push(a);
+                    self.retired.push(b);
+                }
+            }
+            if let Some(from) = morphing {
+                self.morph = self.build_morph(from, show.slide, device, cx);
             }
         }
         if show.mode == ShowMode::Presenter {
@@ -313,8 +359,11 @@ impl Render for SlideShow {
             let alpha = if fade_through_black { ((t - 0.5) * 2.0).clamp(0.0, 1.0) } else { alpha };
             let click_ms = show.click_since.elapsed().as_millis() as u32;
             let mut slide = div().absolute().left(px(x0 + dx)).top(px(y0 + dy)).w(px(w)).h(px(h)).opacity(alpha).child(img(image.clone()).size_full());
-            for (id, layer, (lx, ly, lw, lh)) in &self.layers {
-                let look = adk_core::timing::look_of(&sequence, *id, show.click, click_ms);
+            for (who, layer, (lx, ly, lw, lh)) in &self.layers {
+                let look = match who {
+                    Some(id) => adk_core::timing::look_of(&sequence, *id, show.click, click_ms),
+                    None => adk_core::timing::Look { visible: true, opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, turn: 0.0 },
+                };
                 if !look.visible || look.opacity <= 0.0 {
                     continue;
                 }
@@ -326,7 +375,23 @@ impl Render for SlideShow {
                     div().absolute().left(px(cx_ - cw / 2.0)).top(px(cy_ - ch / 2.0)).w(px(cw)).h(px(ch)).opacity(look.opacity).child(img(layer.clone()).size_full()),
                 );
             }
-            stage = stage.child(slide);
+            match &self.morph {
+                Some(m) if t < 1.0 => {
+                    let ease = t * t * (3.0 - 2.0 * t);
+                    let mut morph = div().absolute().left(px(x0)).top(px(y0)).w(px(w)).h(px(h)).bg(gpui::black());
+                    morph = morph.child(div().absolute().size_full().opacity(1.0 - ease).child(img(m.before.clone()).size_full()));
+                    morph = morph.child(div().absolute().size_full().opacity(ease).child(img(m.after.clone()).size_full()));
+                    for (a, ab, b, bb) in &m.pairs {
+                        let mix = |p: f32, q: f32| p + (q - p) * ease;
+                        let (bx, by, bw, bh) = (mix(ab.0, bb.0) * w, mix(ab.1, bb.1) * h, mix(ab.2, bb.2) * w, mix(ab.3, bb.3) * h);
+                        let at = || div().absolute().left(px(bx)).top(px(by)).w(px(bw)).h(px(bh));
+                        morph = morph.child(at().opacity(1.0 - ease).child(img(a.clone()).size_full()));
+                        morph = morph.child(at().opacity(ease).child(img(b.clone()).size_full()));
+                    }
+                    stage = stage.child(morph);
+                }
+                _ => stage = stage.child(slide),
+            }
         }
         // Ink and the laser.
         let (bx, by) = (x0, y0);
@@ -527,6 +592,30 @@ impl Render for SlideShow {
 }
 
 impl SlideShow {
+    /// The pictures Morph moves between: both slides without their paired
+    /// shapes, and each pair drawn alone.
+    fn build_morph(&self, from: usize, to: usize, device: u32, cx: &mut Context<Self>) -> Option<Morph> {
+        let s = self.state().read(cx);
+        let pairs = adk_core::transition::morph_pairs(s.pres.slide(from)?, s.pres.slide(to)?);
+        let (before, _) = crate::pictures::slide_without(&s.pres, from, f64::from(device), false, pairs.iter().map(|p| p.0).collect())?;
+        let (after, _) = crate::pictures::slide_without(&s.pres, to, f64::from(device), false, pairs.iter().map(|p| p.1).collect())?;
+        let (sw, sh) = (s.pres.slide_size.cx.0.max(1) as f32, s.pres.slide_size.cy.0.max(1) as f32);
+        let per_inch = f64::from(device) / (f64::from(sw) / 914_400.0);
+        let one = |slide: usize, id: u32| {
+            let (svg, (x, y, cw, ch)) = adk_render::svg::shapes(&s.pres, slide, &[id], per_inch)?;
+            Some((crate::pictures::image_of(&svg)?, (x as f32 / sw, y as f32 / sh, cw as f32 / sw, ch as f32 / sh)))
+        };
+        let pairs = pairs
+            .into_iter()
+            .filter_map(|(a, b)| {
+                let (ai, ab) = one(from, a)?;
+                let (bi, bb) = one(to, b)?;
+                Some((ai, ab, bi, bb))
+            })
+            .collect();
+        Some(Morph { from, to, before, after, pairs })
+    }
+
     /// A window position as shares of the slide.
     fn share_of(&self, p: gpui::Point<gpui::Pixels>) -> (f32, f32) {
         let (x0, y0, w, h) = self.stage_box;

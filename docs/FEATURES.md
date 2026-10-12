@@ -109,14 +109,14 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 |---|---|---|
 | Transition gallery (14), effect direction, duration, on click, after, apply to all | done | `ribbon.rs`, `adk-core/src/transition.rs` |
 | Played in the slide show | done (fade, push, wipe, cover and the rest drawn as fade or slide; others as fade) | `slideshow.rs` |
-| Morph | done (written with a fade fallback; played as a cross-fade, not by moving matched shapes) | `adk-core/src/pptx/transition.rs` |
+| Morph | done (written with a fade fallback; played by pairing shapes across the slides, by a `!!` name, then the same name, then the same text, and moving each pair's box while cross-fading its two pictures, so fill and rotation change by a fade; unpaired shapes fade) | `adk-core/src/transition.rs`, `slideshow.rs` |
 | The 3D transitions (Vortex, Gallery and the rest) | missing (gpui draws no 3D) | |
 
 ## Animations
 
 | Feature | Status | Owner |
 |---|---|---|
-| Entrance / emphasis / exit effects, order, timing | done (13 effects; start on click, with or after previous; duration, delay; move earlier and later; written as PowerPoint's timing tree; played in the show and Preview) | `adk-core/src/timing.rs`, `ribbon.rs`, `slideshow.rs` |
+| Entrance / emphasis / exit effects, order, timing | done (13 effects; start on click, with or after previous; duration, delay; move earlier and later; written as PowerPoint's timing tree; played in the show and Preview, in the slide's own stacking order) | `adk-core/src/timing.rs`, `ribbon.rs`, `slideshow.rs` |
 | Motion paths, triggers, effect options (direction, by letter), animation painter | missing | |
 
 ## Slide Show

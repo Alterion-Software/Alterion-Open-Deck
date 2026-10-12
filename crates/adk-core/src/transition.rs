@@ -56,3 +56,66 @@ impl Transition {
         self.duration_ms.unwrap_or(700)
     }
 }
+
+/// Morph's pairs: which shape on the slide before becomes which on the
+/// slide after, as (before id, after id). A name that starts with `!!` on
+/// both slides is a forced match, as in PowerPoint; otherwise shapes match
+/// by the same name, then text shapes by the same text. Each shape is used
+/// once.
+pub fn morph_pairs(before: &crate::presentation::Slide, after: &crate::presentation::Slide) -> Vec<(u32, u32)> {
+    use crate::shape::Shape;
+    type Info = (u32, String, String);
+    let info = |s: &Shape| -> Option<Info> {
+        let nv = s.nv()?;
+        let text = s.text().map(crate::text::TextBody::plain_text).unwrap_or_default();
+        Some((nv.id, nv.name.clone(), text))
+    };
+    let a: Vec<Info> = before.tree.iter().filter_map(info).collect();
+    let b: Vec<Info> = after.tree.iter().filter_map(info).collect();
+    let mut used_a = Vec::new();
+    let mut used_b = Vec::new();
+    let mut out = Vec::new();
+    type Rule = dyn Fn(&Info, &Info) -> bool;
+    let rules: [&Rule; 3] = [
+        &|x, y| x.1.starts_with("!!") && x.1 == y.1,
+        &|x, y| !x.1.is_empty() && x.1 == y.1,
+        &|x, y| !x.2.trim().is_empty() && x.2 == y.2,
+    ];
+    for rule in rules {
+        for x in &a {
+            if used_a.contains(&x.0) {
+                continue;
+            }
+            if let Some(y) = b.iter().find(|y| !used_b.contains(&y.0) && rule(x, y)) {
+                used_a.push(x.0);
+                used_b.push(y.0);
+                out.push((x.0, y.0));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod morph_tests {
+    #[test]
+    fn shapes_pair_by_forced_name_then_name_then_text() {
+        let mut pres = crate::templates::blank(&crate::theme::BUILT_IN[0]);
+        let layout = pres.slides[0].layout;
+        pres.add_slide(layout, Some(0)).unwrap();
+        let rename = |pres: &mut crate::presentation::Presentation, slide: usize, at: usize, name: &str| {
+            let s = pres.slide_mut(slide).unwrap();
+            if let crate::shape::Shape::Sp(sp) = &mut s.tree[at] {
+                sp.nv.name = name.into();
+            }
+        };
+        rename(&mut pres, 0, 0, "!!Logo");
+        rename(&mut pres, 1, 1, "!!Logo");
+        let pairs = super::morph_pairs(&pres.slides[0], &pres.slides[1]);
+        let a0 = pres.slides[0].tree[0].id().unwrap();
+        let b1 = pres.slides[1].tree[1].id().unwrap();
+        assert!(pairs.contains(&(a0, b1)), "{pairs:?}");
+        // The others are named differently ("Title 1", "Subtitle 2") and hold no text.
+        assert_eq!(pairs.len(), 1);
+    }
+}
