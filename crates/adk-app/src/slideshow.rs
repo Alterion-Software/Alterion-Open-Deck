@@ -171,7 +171,9 @@ impl SlideShow {
                     let animating = slide.and_then(|sl| sl.timing.as_ref()).is_some_and(|t| {
                         let (times, _) = adk_core::timing::schedule(&t.sequence);
                         let click_ms = show.click_since.elapsed().as_millis() as u32;
-                        times.iter().any(|x| x.click == show.click && click_ms <= x.end_ms + 50)
+                        let main = t.sequence.iter().zip(&times).any(|(e, x)| e.trigger.is_none() && x.click == show.click && click_ms <= x.end_ms + 50);
+                        let triggered = show.fired.iter().any(|(id, at)| at.elapsed().as_millis() as u32 <= adk_core::timing::trigger_length(&t.sequence, *id) + 50);
+                        main || triggered
                     });
                     let elapsed = show.since.elapsed();
                     if let Some(after) = after
@@ -358,10 +360,11 @@ impl Render for SlideShow {
         if let Some((_, _, _, image)) = &self.current {
             let alpha = if fade_through_black { ((t - 0.5) * 2.0).clamp(0.0, 1.0) } else { alpha };
             let click_ms = show.click_since.elapsed().as_millis() as u32;
+            let fired: Vec<(u32, u32)> = show.fired.iter().map(|(id, at)| (*id, at.elapsed().as_millis() as u32)).collect();
             let mut slide = div().absolute().left(px(x0 + dx)).top(px(y0 + dy)).w(px(w)).h(px(h)).opacity(alpha).child(img(image.clone()).size_full());
             for (who, layer, (lx, ly, lw, lh)) in &self.layers {
                 let look = match who {
-                    Some(id) => adk_core::timing::look_of(&sequence, *id, show.click, click_ms),
+                    Some(id) => adk_core::timing::look_at(&sequence, *id, show.click, click_ms, &fired),
                     None => adk_core::timing::Look { visible: true, opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, turn: 0.0 },
                 };
                 if !look.visible || look.opacity <= 0.0 {
@@ -369,7 +372,7 @@ impl Render for SlideShow {
                 }
                 let scale = look.scale.max(0.01);
                 let (cw, ch) = (lw * w * scale, lh * h * scale);
-                let cx_ = (lx + lw / 2.0) * w + look.dx * h;
+                let cx_ = (lx + lw / 2.0) * w + look.dx * w;
                 let cy_ = (ly + lh / 2.0) * h + look.dy * h;
                 slide = slide.child(
                     div().absolute().left(px(cx_ - cw / 2.0)).top(px(cy_ - ch / 2.0)).w(px(cw)).h(px(ch)).opacity(look.opacity).child(img(layer.clone()).size_full()),
@@ -468,7 +471,8 @@ impl Render for SlideShow {
                         }
                     });
                 } else {
-                    // A click on a video or audio plays it; anywhere else goes on.
+                    // A click on a trigger plays its effects, on a video or
+                    // audio plays it; anywhere else goes on.
                     let at = this.share_of(e.position);
                     let played = state.update(cx, |s, _| {
                         let Some(show) = s.show.as_ref() else { return false };
@@ -478,8 +482,9 @@ impl Render for SlideShow {
                         let hit = s.pres.slide(slide).and_then(|sl| {
                             sl.tree.iter().rev().filter_map(|sh| Some((sh.id()?, *sh.xfrm()?))).find(|(_, xf)| xf.contains(x as i64, y as i64)).map(|(id, _)| id)
                         });
-                        hit.is_some_and(|id| s.play_media(slide, id))
+                        hit.is_some_and(|id| s.fire_trigger(id) || s.play_media(slide, id))
                     });
+                    this.tick(cx);
                     if !played {
                         state.edit(cx, |s| s.show_step(true));
                     }

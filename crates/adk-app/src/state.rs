@@ -338,6 +338,8 @@ pub struct Show {
     pub rehearsed: Option<Vec<(usize, u32)>>,
     /// Pen strokes drawn on the slide, in shares of its width and height.
     pub ink: Vec<Vec<(f32, f32)>>,
+    /// Trigger shapes clicked on this slide, and when.
+    pub fired: Vec<(u32, web_time::Instant)>,
     /// What the pointer does: arrow, pen or laser.
     pub pointer: Pointer,
 }
@@ -396,6 +398,9 @@ pub struct AppState {
     pub ignored_words: std::collections::HashSet<String>,
     /// The effect picked in the animation list.
     pub anim_focus: Option<usize>,
+    /// Animation Painter: the effects picked up, waiting for a shape to be
+    /// clicked to lay them on.
+    pub anim_painter: Option<Vec<adk_core::timing::Effect>>,
     /// The outline box being typed in, for undo: (slide, title).
     pub outline_session: Option<(usize, bool)>,
     /// The table cell last typed in or right-clicked: (shape, row, column).
@@ -493,6 +498,7 @@ impl AppState {
             show_comments: false,
             ignored_words: std::collections::HashSet::new(),
             anim_focus: None,
+            anim_painter: None,
             outline_session: None,
             table_focus: None,
             picture_for: PictureFor::Insert,
@@ -1455,6 +1461,9 @@ impl AppState {
         }
         if self.painter.is_some() {
             self.paint_shape(id);
+        }
+        if self.anim_painter.is_some() {
+            self.paint_animations(id);
         }
     }
 
@@ -2776,6 +2785,7 @@ impl AppState {
             click_since: now,
             rehearsed: None,
             ink: Vec::new(),
+            fired: Vec::new(),
             pointer: Pointer::Arrow,
         });
     }
@@ -2814,6 +2824,7 @@ impl AppState {
             r.push(leaving);
         }
         show.ink.clear();
+        show.fired.clear();
         let mut at = show.slide as i64;
         loop {
             at += if forward { 1 } else { -1 };
@@ -2927,6 +2938,86 @@ impl AppState {
             }
         });
         self.anim_focus = Some(self.animations().len() - 1);
+    }
+
+    /// Add a motion path to each selected shape.
+    pub fn add_path_animation(&mut self, kind: adk_core::timing::PathKind) {
+        let ids = self.selected.clone();
+        if ids.is_empty() {
+            self.note("Select a shape to animate");
+            return;
+        }
+        self.change_animations("Add Motion Path", |seq| {
+            for (i, id) in ids.iter().enumerate() {
+                let mut e = adk_core::timing::Effect::path(*id, kind);
+                if i > 0 {
+                    e.start = adk_core::timing::Start::WithPrevious;
+                }
+                seq.push(e);
+            }
+        });
+        self.anim_focus = Some(self.animations().len() - 1);
+    }
+
+    /// Effect Options: Fly and Wipe's direction, or a path turned around.
+    pub fn set_effect_option(&mut self, value: &str) {
+        use adk_core::timing::Direction;
+        if value == "reverse" {
+            self.change_focused_animation("Reverse Path Direction", |e| {
+                let Some(&(lx, ly)) = e.motion.last() else { return };
+                e.motion = e.motion.iter().rev().map(|(x, y)| (x - lx, y - ly)).collect();
+            });
+        } else if let Some(d) = Direction::ALL.into_iter().find(|d| d.label() == value) {
+            self.change_focused_animation("Effect Options", |e| e.direction = d);
+        }
+    }
+
+    /// Trigger: play the picked effect when `shape` is clicked in the show,
+    /// or put it back in the click order.
+    pub fn set_animation_trigger(&mut self, shape: Option<u32>) {
+        self.change_focused_animation("Animation Trigger", |e| e.trigger = shape);
+    }
+
+    /// Animation Painter: pick up the selected shape's effects; the next
+    /// shape clicked gets them. Clicking it again puts them down.
+    pub fn pick_up_animations(&mut self) {
+        if self.anim_painter.take().is_some() {
+            return;
+        }
+        let Some(id) = self.selected.first().copied() else { return };
+        let mine: Vec<_> = self.animations().into_iter().filter(|e| e.shape == id).collect();
+        if mine.is_empty() {
+            self.note("The selected shape has no animations to copy");
+            return;
+        }
+        self.anim_painter = Some(mine);
+        self.note("Animation Painter: click a shape to give it these animations");
+    }
+
+    /// Animation Painter: replace `id`'s effects with the ones picked up,
+    /// at the end of the order.
+    pub fn paint_animations(&mut self, id: u32) {
+        let Some(effects) = self.anim_painter.take() else { return };
+        if effects.first().is_some_and(|e| e.shape == id) {
+            self.anim_painter = Some(effects);
+            return;
+        }
+        self.change_animations("Animation Painter", |seq| {
+            seq.retain(|e| e.shape != id);
+            seq.extend(effects.iter().map(|e| e.for_shape(id)));
+        });
+    }
+
+    /// In the show: a click on a shape that triggers effects plays them.
+    /// False when it triggers nothing.
+    pub fn fire_trigger(&mut self, id: u32) -> bool {
+        let Some(show) = self.show.as_mut() else { return false };
+        let triggers = self.pres.slides.get(show.slide).and_then(|s| s.timing.as_ref()).is_some_and(|t| t.sequence.iter().any(|e| e.trigger == Some(id)));
+        if triggers {
+            show.fired.retain(|(t, _)| *t != id);
+            show.fired.push((id, web_time::Instant::now()));
+        }
+        triggers
     }
 
     /// The effect the Timing group changes: the one picked, else the selected
@@ -3678,6 +3769,38 @@ mod tests {
         s.undo();
         assert!(!s.pres.master_view);
         assert_eq!(s.pres.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0);
+    }
+
+    #[test]
+    fn paths_options_triggers_and_the_animation_painter() {
+        use adk_core::timing::{Direction, PathKind, Preset};
+        let mut s = fresh();
+        let ids: Vec<u32> = s.current().unwrap().tree.iter().filter_map(Shape::id).collect();
+        let (a, b) = (ids[0], ids[1]);
+        s.select(a, false);
+        s.add_animation(Preset::FlyIn);
+        s.set_effect_option("From Left");
+        s.add_path_animation(PathKind::Right);
+        s.set_effect_option("reverse");
+        let seq = s.animations();
+        assert_eq!(seq[0].direction, Direction::Left);
+        assert_eq!(seq[1].motion, vec![(0, 0), (-25_000, 0)]);
+        s.set_animation_trigger(Some(b));
+        assert_eq!(s.animations()[1].trigger, Some(b));
+
+        s.pick_up_animations();
+        assert!(s.anim_painter.is_some());
+        s.select(b, false);
+        assert!(s.anim_painter.is_none());
+        let seq = s.animations();
+        assert_eq!(seq.iter().filter(|e| e.shape == b).count(), 2);
+        assert!(seq.iter().any(|e| e.shape == b && e.preset == Preset::Path && e.trigger == Some(b)));
+
+        // In the show, a click on the trigger plays its effects.
+        s.start_show_as(s.slide, ShowMode::Full);
+        assert!(s.fire_trigger(b));
+        assert!(!s.fire_trigger(9999));
+        assert_eq!(s.show.as_ref().unwrap().fired.len(), 1);
     }
 
     #[test]

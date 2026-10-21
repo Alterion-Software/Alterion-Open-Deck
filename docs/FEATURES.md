@@ -117,7 +117,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Feature | Status | Owner |
 |---|---|---|
 | Entrance / emphasis / exit effects, order, timing | done (13 effects; start on click, with or after previous; duration, delay; move earlier and later; written as PowerPoint's timing tree; played in the show and Preview, in the slide's own stacking order) | `adk-core/src/timing.rs`, `ribbon.rs`, `slideshow.rs` |
-| Motion paths, triggers, effect options (direction, by letter), animation painter | missing | |
+| Motion paths, triggers, effect options, animation painter | done (paths: lines down, up, left, right, diagonal, arcs and circle, reversible, read and written as `p:animMotion`, curves read as their end points; Fly and Wipe directions as Effect Options; triggers: an effect plays on a click of a shape, written as an interactive sequence, all of a trigger's effects played by its one click; Animation Painter copies a shape's effects to the next shape clicked; no By Letter / By Paragraph text effects and no drawing a custom path by hand) | `adk-core/src/timing.rs`, `adk-core/src/pptx/timing.rs`, `state.rs`, `ribbon.rs` |
 
 ## Slide Show
 

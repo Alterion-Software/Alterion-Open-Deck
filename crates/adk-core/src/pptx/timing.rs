@@ -1,14 +1,28 @@
-//! `p:timing`: the main sequence read into effects, and written back as the
-//! tree PowerPoint makes when the effects changed.
+//! `p:timing`: the main sequence and the trigger sequences read into
+//! effects, and written back as the tree PowerPoint makes when the effects
+//! changed.
 
-use crate::timing::{Class, Effect, Preset, Start, Timing};
+use crate::timing::{Class, Direction, Effect, PATH_UNIT, Preset, Scheduled, Start, Timing};
 use crate::xml::{Element, Node};
 
 pub fn read(slide: &Element) -> Option<Timing> {
     let timing = slide.child("timing")?;
     let mut sequence = Vec::new();
     if let Some(main) = find(timing, &|e| e.is("cTn") && e.attr("nodeType") == Some("mainSeq")) {
-        collect(main, &mut sequence);
+        collect(main, None, &mut sequence);
+    }
+    let mut interactive = Vec::new();
+    find_all(timing, &|e| e.is("cTn") && e.attr("nodeType") == Some("interactiveSeq"), &mut interactive);
+    for seq in interactive {
+        let trigger = seq
+            .child("stCondLst")
+            .and_then(|l| l.children_named("cond").find(|c| c.attr("evt") == Some("onClick")))
+            .and_then(|c| find(c, &|x| x.is("spTgt")))
+            .and_then(|t| t.attr_i64("spid"))
+            .map(|id| id as u32);
+        if let Some(trigger) = trigger {
+            collect(seq, Some(trigger), &mut sequence);
+        }
     }
     Some(Timing { effects: count(timing), sequence })
 }
@@ -26,7 +40,70 @@ fn find<'e>(e: &'e Element, test: &dyn Fn(&Element) -> bool) -> Option<&'e Eleme
     e.elements().find_map(|c| find(c, test))
 }
 
-fn collect(e: &Element, out: &mut Vec<Effect>) {
+fn find_all<'e>(e: &'e Element, test: &dyn Fn(&Element) -> bool, out: &mut Vec<&'e Element>) {
+    if test(e) {
+        out.push(e);
+    }
+    for c in e.elements() {
+        find_all(c, test, out);
+    }
+}
+
+/// A motion path's points from `path` ("M 0 0 L 0.25 0 C ... E"): the end
+/// of each segment, so a curve becomes its end points.
+pub(crate) fn parse_path(path: &str) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut numbers: Vec<f64> = Vec::new();
+    let mut take = 2;
+    let unit = f64::from(PATH_UNIT);
+    let flush = |numbers: &mut Vec<f64>, take: usize, out: &mut Vec<(i32, i32)>| {
+        for chunk in numbers.chunks(take.max(2)) {
+            if chunk.len() >= 2 {
+                let (x, y) = (chunk[chunk.len() - 2], chunk[chunk.len() - 1]);
+                out.push(((x * unit).round() as i32, (y * unit).round() as i32));
+            }
+        }
+        numbers.clear();
+    };
+    for token in path.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()) {
+        match token {
+            "M" | "m" | "L" | "l" => {
+                flush(&mut numbers, take, &mut out);
+                take = 2;
+            }
+            "C" | "c" => {
+                flush(&mut numbers, take, &mut out);
+                take = 6;
+            }
+            "Z" | "z" | "E" | "e" => flush(&mut numbers, take, &mut out),
+            n => {
+                if let Ok(v) = n.parse::<f64>() {
+                    numbers.push(v);
+                }
+            }
+        }
+    }
+    flush(&mut numbers, take, &mut out);
+    out
+}
+
+fn write_path(points: &[(i32, i32)]) -> String {
+    let unit = f64::from(PATH_UNIT);
+    let num = |v: i32| {
+        let s = format!("{:.5}", f64::from(v) / unit);
+        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        if s == "-0" { "0".to_string() } else { s }
+    };
+    let mut out = String::new();
+    for (i, (x, y)) in points.iter().enumerate() {
+        out.push_str(if i == 0 { "M " } else { " L " });
+        out.push_str(&format!("{} {}", num(*x), num(*y)));
+    }
+    out.push_str(" E");
+    out
+}
+
+fn collect(e: &Element, trigger: Option<u32>, out: &mut Vec<Effect>) {
     if e.is("cTn")
         && let Some(class) = e.attr("presetClass").and_then(Class::from_ooxml)
     {
@@ -45,11 +122,20 @@ fn collect(e: &Element, out: &mut Vec<Effect>) {
         let shape = find(e, &|x| x.is("spTgt")).and_then(|t| t.attr_i64("spid")).unwrap_or(0) as u32;
         let preset = Preset::from_id(class, id);
         let duration_ms = if matches!(preset, Preset::Appear | Preset::Disappear) { 0 } else { duration };
-        out.push(Effect { shape, preset, start, duration_ms, delay_ms: delay });
+        let direction = Direction::from_subtype(e.attr_i64("presetSubtype").unwrap_or(4) as u32);
+        let motion = find(e, &|x| x.is("animMotion")).and_then(|m| m.attr("path")).map(parse_path).unwrap_or_default();
+        let mut effect = Effect::new(shape, preset);
+        effect.start = start;
+        effect.duration_ms = duration_ms;
+        effect.delay_ms = delay;
+        effect.direction = direction;
+        effect.motion = motion;
+        effect.trigger = trigger;
+        out.push(effect);
         return;
     }
     for c in e.elements() {
-        collect(c, out);
+        collect(c, trigger, out);
     }
 }
 
@@ -61,6 +147,8 @@ fn longest(e: &Element, out: &mut u32) {
             && let Some(d) = c.attr("dur").and_then(|d| d.parse::<u32>().ok())
             && d > 1
         {
+            // One that plays back again (Pulse) lasts twice its `dur`.
+            let d = if c.attr("autoRev") == Some("1") { d * 2 } else { d };
             *out = (*out).max(d);
         }
         longest(c, out);
@@ -79,6 +167,76 @@ pub fn write(root: &mut Element, timing: Option<&Timing>) {
         id.to_string()
     };
     let (times, _) = crate::timing::schedule(&t.sequence);
+    let main: Vec<(&Effect, &Scheduled)> = t.sequence.iter().zip(&times).filter(|(e, _)| e.trigger.is_none()).collect();
+    let mut sequences = Vec::new();
+
+    if !main.is_empty() {
+        let clicks = click_pars(&main, "indefinite", &mut next_id);
+        let mut main = Element::new("p:cTn").with_attr("id", "2").with_attr("dur", "indefinite").with_attr("nodeType", "mainSeq");
+        main.children.push(node(children(clicks)));
+        let mut seq = Element::new("p:seq").with_attr("concurrent", "1").with_attr("nextAc", "seek");
+        seq.children.push(node(main));
+        for (list, evt) in [("p:prevCondLst", "onPrev"), ("p:nextCondLst", "onNext")] {
+            let mut cond = Element::new("p:cond").with_attr("evt", evt).with_attr("delay", "0");
+            let mut tgt = Element::new("p:tgtEl");
+            tgt.children.push(node(Element::new("p:sldTgt")));
+            cond.children.push(node(tgt));
+            let mut l = Element::new(list);
+            l.children.push(node(cond));
+            seq.children.push(node(l));
+        }
+        sequences.push(seq);
+    }
+
+    let mut triggers: Vec<u32> = t.sequence.iter().filter_map(|e| e.trigger).collect();
+    triggers.dedup();
+    let mut seen = Vec::new();
+    for trigger in triggers {
+        if seen.contains(&trigger) {
+            continue;
+        }
+        seen.push(trigger);
+        let mine: Vec<(&Effect, &Scheduled)> = t.sequence.iter().zip(&times).filter(|(e, _)| e.trigger == Some(trigger)).collect();
+        let on_click = |list: &str| {
+            let mut cond = Element::new("p:cond").with_attr("evt", "onClick").with_attr("delay", "0");
+            cond.children.push(node(target(trigger)));
+            let mut l = Element::new(list);
+            l.children.push(node(cond));
+            l
+        };
+        let mut ctn = Element::new("p:cTn")
+            .with_attr("id", next_id())
+            .with_attr("restart", "whenNotActive")
+            .with_attr("fill", "hold")
+            .with_attr("evtFilter", "cancelBubble")
+            .with_attr("nodeType", "interactiveSeq");
+        ctn.children.push(node(on_click("p:stCondLst")));
+        let mut end = Element::new("p:endSync").with_attr("evt", "end").with_attr("delay", "0");
+        end.children.push(node(Element::new("p:rtn").with_attr("val", "all")));
+        ctn.children.push(node(end));
+        ctn.children.push(node(children(click_pars(&mine, "0", &mut next_id))));
+        let mut seq = Element::new("p:seq").with_attr("concurrent", "1").with_attr("nextAc", "seek");
+        seq.children.push(node(ctn));
+        seq.children.push(node(on_click("p:nextCondLst")));
+        sequences.push(seq);
+    }
+
+    let mut root_ctn = Element::new("p:cTn").with_attr("id", "1").with_attr("dur", "indefinite").with_attr("restart", "never").with_attr("nodeType", "tmRoot");
+    root_ctn.children.push(node(children(sequences)));
+    let mut root_par = Element::new("p:par");
+    root_par.children.push(node(root_ctn));
+    let mut tn_lst = Element::new("p:tnLst");
+    tn_lst.children.push(node(root_par));
+    let mut timing = Element::new("p:timing");
+    timing.children.push(node(tn_lst));
+    root.set_child(timing, &["cSld", "clrMapOvr", "transition", "AlternateContent", "timing", "extLst"]);
+}
+
+/// One `p:par` per click: inside it one per group of effects that start
+/// together, inside that the effects. `first` is when the first click's
+/// group begins: `indefinite` (a click) in the main sequence, `0` in a
+/// trigger's.
+fn click_pars(effects: &[(&Effect, &Scheduled)], first: &str, next_id: &mut dyn FnMut() -> String) -> Vec<Element> {
     let mut clicks: Vec<Element> = Vec::new();
     let mut current_click: Option<(usize, Element, Vec<Element>)> = None;
     let mut groups: Vec<(u32, Vec<Element>)> = Vec::new();
@@ -95,17 +253,17 @@ pub fn write(root: &mut Element, timing: Option<&Timing>) {
             })
             .collect()
     };
-    for (e, time) in t.sequence.iter().zip(&times) {
+    for (e, time) in effects {
         if current_click.as_ref().is_none_or(|(c, _, _)| *c != time.click) {
             if let Some((_, mut outer, mut done)) = current_click.take() {
-                done.extend(flush_groups(&mut groups, &mut next_id));
+                done.extend(flush_groups(&mut groups, next_id));
                 outer.children.push(node(children(done)));
                 let mut par = Element::new("p:par");
                 par.children.push(node(outer));
                 clicks.push(par);
             }
             let mut outer = Element::new("p:cTn").with_attr("id", next_id()).with_attr("fill", "hold");
-            let mut conds = cond_list("indefinite");
+            let mut conds = cond_list(first);
             if time.click == 0 {
                 let mut begin = Element::new("p:cond").with_attr("evt", "onBegin").with_attr("delay", "0");
                 begin.children.push(node(Element::new("p:tn").with_attr("val", "2")));
@@ -117,43 +275,21 @@ pub fn write(root: &mut Element, timing: Option<&Timing>) {
         let base = time.begin_ms.saturating_sub(e.delay_ms);
         if e.start != Start::WithPrevious || groups.is_empty() {
             if let Some((_, _, done)) = current_click.as_mut() {
-                done.extend(flush_groups(&mut groups, &mut next_id));
+                done.extend(flush_groups(&mut groups, next_id));
             }
             groups.push((base, Vec::new()));
         }
-        let effect = effect_par(e, &mut next_id);
+        let effect = effect_par(e, next_id);
         groups.last_mut().expect("pushed above").1.push(effect);
     }
     if let Some((_, mut outer, mut done)) = current_click.take() {
-        done.extend(flush_groups(&mut groups, &mut next_id));
+        done.extend(flush_groups(&mut groups, next_id));
         outer.children.push(node(children(done)));
         let mut par = Element::new("p:par");
         par.children.push(node(outer));
         clicks.push(par);
     }
-
-    let mut main = Element::new("p:cTn").with_attr("id", "2").with_attr("dur", "indefinite").with_attr("nodeType", "mainSeq");
-    main.children.push(node(children(clicks)));
-    let mut seq = Element::new("p:seq").with_attr("concurrent", "1").with_attr("nextAc", "seek");
-    seq.children.push(node(main));
-    for (list, evt) in [("p:prevCondLst", "onPrev"), ("p:nextCondLst", "onNext")] {
-        let mut cond = Element::new("p:cond").with_attr("evt", evt).with_attr("delay", "0");
-        let mut tgt = Element::new("p:tgtEl");
-        tgt.children.push(node(Element::new("p:sldTgt")));
-        cond.children.push(node(tgt));
-        let mut l = Element::new(list);
-        l.children.push(node(cond));
-        seq.children.push(node(l));
-    }
-    let mut root_ctn = Element::new("p:cTn").with_attr("id", "1").with_attr("dur", "indefinite").with_attr("restart", "never").with_attr("nodeType", "tmRoot");
-    root_ctn.children.push(node(children(vec![seq])));
-    let mut root_par = Element::new("p:par");
-    root_par.children.push(node(root_ctn));
-    let mut tn_lst = Element::new("p:tnLst");
-    tn_lst.children.push(node(root_par));
-    let mut timing = Element::new("p:timing");
-    timing.children.push(node(tn_lst));
-    root.set_child(timing, &["cSld", "clrMapOvr", "transition", "AlternateContent", "timing", "extLst"]);
+    clicks
 }
 
 fn node(e: Element) -> Node {
@@ -235,10 +371,22 @@ fn effect_par(e: &Effect, next_id: &mut dyn FnMut() -> String) -> Element {
     let dur = e.duration_ms;
     let class = e.preset.class();
     let subtype = match e.preset {
-        Preset::FlyIn | Preset::FlyOut => "4",
-        Preset::Wipe => "1",
-        Preset::Zoom | Preset::ZoomOut => "16",
-        _ => "0",
+        Preset::FlyIn | Preset::FlyOut | Preset::Wipe => e.direction.subtype().to_string(),
+        Preset::Zoom | Preset::ZoomOut => "16".into(),
+        _ => "0".into(),
+    };
+    // Where Fly starts or ends off the slide, by direction.
+    let off = |d: Direction| match d {
+        Direction::Bottom => ("#ppt_x", "1+#ppt_h/2"),
+        Direction::Top => ("#ppt_x", "0-#ppt_h/2"),
+        Direction::Left => ("0-#ppt_w/2", "#ppt_y"),
+        Direction::Right => ("1+#ppt_w/2", "#ppt_y"),
+    };
+    let wipe = match e.direction {
+        Direction::Bottom => "wipe(up)",
+        Direction::Top => "wipe(down)",
+        Direction::Left => "wipe(right)",
+        Direction::Right => "wipe(left)",
     };
     let node_type = match e.start {
         Start::OnClick => "clickEffect",
@@ -264,12 +412,13 @@ fn effect_par(e: &Effect, next_id: &mut dyn FnMut() -> String) -> Element {
         }
         Preset::Wipe => {
             parts.push(set_visibility(shape, true, 0, next_id));
-            parts.push(anim_effect(shape, dur, "in", "wipe(down)", next_id));
+            parts.push(anim_effect(shape, dur, "in", wipe, next_id));
         }
         Preset::FlyIn => {
             parts.push(set_visibility(shape, true, 0, next_id));
-            parts.push(anim(shape, dur, "ppt_x", "#ppt_x", "#ppt_x", next_id));
-            parts.push(anim(shape, dur, "ppt_y", "1+#ppt_h/2", "#ppt_y", next_id));
+            let (x, y) = off(e.direction);
+            parts.push(anim(shape, dur, "ppt_x", x, "#ppt_x", next_id));
+            parts.push(anim(shape, dur, "ppt_y", y, "#ppt_y", next_id));
         }
         Preset::Zoom => {
             parts.push(set_visibility(shape, true, 0, next_id));
@@ -309,8 +458,9 @@ fn effect_par(e: &Effect, next_id: &mut dyn FnMut() -> String) -> Element {
             parts.push(set_visibility(shape, false, end, next_id));
         }
         Preset::FlyOut => {
-            parts.push(anim(shape, dur, "ppt_x", "#ppt_x", "#ppt_x", next_id));
-            parts.push(anim(shape, dur, "ppt_y", "#ppt_y", "1+#ppt_h/2", next_id));
+            let (x, y) = off(e.direction);
+            parts.push(anim(shape, dur, "ppt_x", "#ppt_x", x, next_id));
+            parts.push(anim(shape, dur, "ppt_y", "#ppt_y", y, next_id));
             parts.push(set_visibility(shape, false, end, next_id));
         }
         Preset::ZoomOut => {
@@ -318,6 +468,23 @@ fn effect_par(e: &Effect, next_id: &mut dyn FnMut() -> String) -> Element {
             parts.push(anim(shape, dur, "ppt_h", "#ppt_h", "0", next_id));
             parts.push(anim_effect(shape, dur, "out", "fade", next_id));
             parts.push(set_visibility(shape, false, end, next_id));
+        }
+        Preset::Path => {
+            let mut m = Element::new("p:animMotion")
+                .with_attr("origin", "layout")
+                .with_attr("path", write_path(&e.motion))
+                .with_attr("pathEditMode", "relative")
+                .with_attr("ptsTypes", "A".repeat(e.motion.len().max(1)));
+            let mut b = behaviour(shape, dur, None, Some("ppt_x"), next_id);
+            if let Some(names) = b.child_mut("attrNameLst") {
+                let mut n = Element::new("p:attrName");
+                n.children.push(Node::Text("ppt_y".into()));
+                names.children.push(node(n));
+            }
+            m.children.push(node(b));
+            let (x, y) = e.motion.last().copied().unwrap_or((0, 0));
+            m.children.push(node(Element::new("p:rCtr").with_attr("x", (x / 2).to_string()).with_attr("y", (y / 2).to_string())));
+            parts.push(m);
         }
         Preset::Other(_) => {}
     }
@@ -343,6 +510,19 @@ mod tests {
         seq[1].start = Start::WithPrevious;
         seq[2].start = Start::AfterPrevious;
         seq[2].delay_ms = 250;
+        seq[1].direction = Direction::Right;
+        let mut path = Effect::path(5, crate::timing::PathKind::Diagonal);
+        path.start = Start::AfterPrevious;
+        seq.push(path);
+        seq.push(Effect::path(3, crate::timing::PathKind::Circle));
+        let mut triggered = Effect::new(4, Preset::Wipe);
+        triggered.trigger = Some(2);
+        triggered.direction = Direction::Left;
+        seq.push(triggered);
+        let mut also = Effect::new(5, Preset::Pulse);
+        also.trigger = Some(2);
+        also.start = Start::AfterPrevious;
+        seq.push(also);
         let timing = Timing { effects: seq.len(), sequence: seq.clone() };
         let mut root = Element::new("p:sld");
         root.children.push(node(Element::new("p:cSld")));
@@ -350,8 +530,9 @@ mod tests {
         let text = crate::xml::Document::new(root.clone()).to_bytes();
         let back = crate::xml::parse(&text).unwrap();
         let read_back = read(&back.root).unwrap();
+        // Triggered effects come back after the main sequence.
         assert_eq!(read_back.sequence, seq);
-        assert_eq!(read_back.effects, 5);
+        assert_eq!(read_back.effects, 9);
         write(&mut root, None);
         assert!(root.child("timing").is_none());
     }

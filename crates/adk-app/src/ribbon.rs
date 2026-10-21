@@ -760,10 +760,11 @@ impl Ribbon {
     }
 
     fn animations_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        use adk_core::timing::{Class, Preset, Start};
-        let (seq, focused, selected) = {
+        use adk_core::timing::{Class, Direction, PathKind, Preset, Start};
+        let (seq, focused, selected, painting, shapes) = {
             let s = k.host.state.read(cx);
-            (s.animations(), s.focused_animation(), !s.selected.is_empty())
+            let shapes: Vec<(u32, String)> = s.current().map(|sl| sl.tree.iter().filter_map(|sh| sh.nv().map(|nv| (nv.id, nv.name.clone()))).collect()).unwrap_or_default();
+            (s.animations(), s.focused_animation(), !s.selected.is_empty(), s.anim_painter.is_some(), shapes)
         };
         let cx: &App = cx;
         let effect = focused.and_then(|i| seq.get(i).cloned());
@@ -785,12 +786,13 @@ impl Ribbon {
                 .enumerate()
                 .map(|(i, e)| {
                     let name = s.current().and_then(|sl| sl.shape(e.shape)).and_then(|sh| sh.nv()).map(|nv| nv.name.clone()).unwrap_or_else(|| format!("Shape {}", e.shape));
-                    let class = match e.preset.class() {
-                        Class::Entrance => "Entrance",
-                        Class::Emphasis => "Emphasis",
-                        Class::Exit => "Exit",
+                    let class = e.preset.class().label();
+                    let when = match e.trigger {
+                        Some(t) => format!("on click of {}", s.current().and_then(|sl| sl.shape(t)).and_then(|sh| sh.nv()).map_or_else(|| format!("Shape {t}"), |nv| nv.name.clone())),
+                        None => e.start.label().to_string(),
                     };
-                    MenuOption::new("next-over", &format!("{}. {} {}: {} ({})", i + 1, class, e.preset.label(), name, e.start.label()), &i.to_string()).checked(Some(i) == focused)
+                    let label = if e.preset == Preset::Path { format!("{}. {}: {} ({})", i + 1, class, name, when) } else { format!("{}. {} {}: {} ({})", i + 1, class, e.preset.label(), name, when) };
+                    MenuOption::new("next-over", &label, &i.to_string()).checked(Some(i) == focused)
                 })
                 .collect()
         };
@@ -800,6 +802,15 @@ impl Ribbon {
             order.push(MenuOption::new("trash", "Remove the Picked Effect", "remove"));
             order.push(MenuOption::new("trash", "Remove All on This Slide", "all"));
         }
+        let trigger_options: Vec<MenuOption> = {
+            let mut list = vec![MenuOption::new("next-over", "On Click Sequence", "none").checked(effect.as_ref().is_some_and(|e| e.trigger.is_none()))];
+            list.push(MenuOption::separator());
+            for (id, name) in &shapes {
+                let mine = effect.as_ref().and_then(|e| e.trigger) == Some(*id);
+                list.push(MenuOption::new("link", &format!("On Click of {name}"), &id.to_string()).checked(mine));
+            }
+            list
+        };
         vec![
             k.group("Preview", vec![k.big("anim-preview", "next-over", "Preview", !seq.is_empty(), act(|s| {
                 let i = s.slide;
@@ -811,11 +822,43 @@ impl Ribbon {
                     gallery("anim-entrance", "plus", "Entrance", Class::Entrance, &Preset::ENTRANCE),
                     gallery("anim-emphasis", "palette", "Emphasis", Class::Emphasis, &Preset::EMPHASIS),
                     gallery("anim-exit", "x", "Exit", Class::Exit, &Preset::EXIT),
+                    k.menu(
+                        ("anim-path", "caret-right"), "Motion Paths", LARGE.enabled(selected),
+                        PathKind::ALL.iter().map(|p| MenuOption::new("caret-right", p.label(), p.label())).collect(),
+                        |shared, value, _, cx| {
+                            if let Some(kind) = PathKind::by_label(value) {
+                                shared.state.edit(cx, |s| s.add_path_animation(kind))
+                            }
+                        },
+                        cx,
+                    ),
+                    k.menu(
+                        ("anim-options", "settings"), "Effect Options",
+                        LARGE.enabled(effect.as_ref().is_some_and(|e| e.has_direction() || e.preset == Preset::Path)),
+                        match &effect {
+                            Some(e) if e.preset == Preset::Path => vec![MenuOption::new("history", "Reverse Path Direction", "reverse")],
+                            Some(e) => Direction::ALL.iter().map(|d| MenuOption::new("caret-right", d.label(), d.label()).checked(e.direction == *d)).collect(),
+                            None => Vec::new(),
+                        },
+                        |shared, value, _, cx| shared.state.edit(cx, |s| s.set_effect_option(value)),
+                        cx,
+                    ),
                 ],
             ),
             k.group(
                 "Advanced Animation",
-                vec![k.menu(
+                vec![
+                k.menu(
+                    ("anim-trigger", "link"), "Trigger", LARGE.enabled(effect.is_some()),
+                    trigger_options,
+                    |shared, value, _, cx| {
+                        let shape = value.parse::<u32>().ok();
+                        shared.state.edit(cx, |s| s.set_animation_trigger(shape))
+                    },
+                    cx,
+                ),
+                k.big("anim-painter", "format-painter", if painting { "Animation Painter (on)" } else { "Animation Painter" }, selected || painting, act(|s| s.pick_up_animations()), cx),
+                k.menu(
                     ("anim-pane", "outline-number"), format!("Animation Order ({})", seq.len()), LARGE.enabled(!seq.is_empty()),
                     order,
                     |shared, value, _, cx| shared.state.edit(cx, |s| match value {
@@ -829,7 +872,8 @@ impl Ribbon {
                         v => s.anim_focus = v.parse().ok(),
                     }),
                     cx,
-                )],
+                ),
+                ],
             ),
             k.group(
                 "Timing",
