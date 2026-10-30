@@ -146,6 +146,14 @@ impl DialogHost {
                 let now = self.shared.state.read(cx).pres.sections.get(*index).map(|x| x.name.clone()).unwrap_or_default();
                 Form::One { input: self.input("Section name", now, window, cx), error: None }
             }
+            Dialog::RenameLayout => {
+                let s = self.shared.state.read(cx);
+                let now = match s.master_page() {
+                    Some(adk_core::master::MasterPage::Layout(m, l)) => s.pres.masters[m].layouts[l].name.clone(),
+                    _ => String::new(),
+                };
+                Form::One { input: self.input("Layout name", now, window, cx), error: None }
+            }
             Dialog::AltText => {
                 let now = self.shared.state.read(cx).selected_shapes().first().and_then(|s| s.nv()).and_then(|nv| nv.descr.clone()).unwrap_or_default();
                 Form::One { input: self.input("Describe the picture or shape for someone who cannot see it", now, window, cx), error: None }
@@ -226,6 +234,7 @@ impl DialogHost {
             Dialog::InsertLink => self.apply_one(window, cx, |s, text| s.set_link(text)),
             Dialog::AltText => self.apply_one(window, cx, |s, text| s.set_alt_text(text)),
             Dialog::RenameSection(index) => self.apply_one(window, cx, move |s, text| s.rename_section(index, text)),
+            Dialog::RenameLayout => self.apply_one(window, cx, |s, text| s.rename_layout(text)),
             Dialog::Comment(index) => self.apply_one(window, cx, move |s, text| s.put_comment(index, text)),
             Dialog::ChartData(id) => self.apply_one(window, cx, move |s, text| s.set_chart(id, None, Some(text))),
             Dialog::Equation => self.apply_one(window, cx, |s, text| {
@@ -328,6 +337,7 @@ impl DialogHost {
             Dialog::CustomColours => self.one_field("Customize Colors", "Accents", "Six colours as hex, separated by commas. Text and background colours are kept.", form, cx),
             Dialog::CustomFonts => self.one_field("Customize Fonts", "Fonts", "The heading font, a comma, then the body font.", form, cx),
             Dialog::Comment(index) => self.one_field(if index.is_some() { "Edit Comment" } else { "New Comment" }, "Comment", "Comments are saved in the presentation and shown in the comments pane.", form, cx),
+            Dialog::RenameLayout => self.one_field("Rename Layout", "Layout name", "New slides made from this layout show the name in New Slide and Layout.", form, cx),
             Dialog::RenameSection(_) => self.one_field("Rename Section", "Section name", "The name shows above the section's slides and in the outline.", form, cx),
             Dialog::AltText => self.one_field("Alt Text", "Description", "Read out by screen readers in place of the shape, and written into the file.", form, cx),
             Dialog::HeaderFooter => self.header_footer(form, cx),

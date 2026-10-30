@@ -152,7 +152,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Notes page, reading view | done | `adk-app/src/views.rs`, `slideshow.rs` |
 | Zoom (menu, status bar, Ctrl+wheel, Ctrl+= and Ctrl+-), fit to window | done | `canvas.rs`, `workspace.rs` |
 | Ruler, gridlines, guides | done (View > Show; remembered between runs) | `adk-app/src/canvas.rs` |
-| Slide master editing | done (View > Slide Master: the master and each layout edited as slides; shapes, text, pictures and backgrounds written back on Close Master View; layouts are shown without the master's shapes under them; adding, renaming and deleting layouts are not offered) | `state.rs`, `adk-core/src/master.rs` |
+| Slide master editing | done (View > Slide Master: the master and each layout edited as slides; shapes, text, pictures and backgrounds written back on Close Master View; layouts are shown without the master's shapes under them; Insert Layout (a copy of Title Only), Rename and Delete, which refuses a layout slides use or a master's last; no Insert Slide Master or placeholder insertion) | `state.rs`, `adk-core/src/master.rs` |
 | Light and dark interface theme | done | shell theme, `backstage.rs` |
 
 ## Platform

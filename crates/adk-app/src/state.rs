@@ -209,6 +209,8 @@ pub enum Dialog {
     AltText,
     ShapeSize,
     RenameSection(usize),
+    /// Rename the Slide Master view's current layout.
+    RenameLayout,
     /// Chart Data for chart `id` on the current slide.
     ChartData(u32),
     /// Insert > Equation > New Equation: the equation typed.
@@ -1344,36 +1346,7 @@ impl AppState {
         let Some(template) = self.pres.slides.first().cloned() else { return };
         let here = self.slide;
         self.change("Slide Master", |p| {
-            let pages = adk_core::master::pages(p);
-            let mut proxies = Vec::new();
-            for (i, page) in pages.iter().enumerate() {
-                let mut slide = (*template).clone();
-                let (part, layout, name, tree, background, rels) = match *page {
-                    adk_core::master::MasterPage::Master(m) => {
-                        let master = &p.masters[m];
-                        let blank = master.layouts.iter().position(|l| l.kind == "blank").unwrap_or(0);
-                        (master.part.clone(), adk_core::LayoutRef { master: m, layout: blank }, format!("Slide Master {}", m + 1), master.tree.clone(), master.background.clone(), master.rels.clone())
-                    }
-                    adk_core::master::MasterPage::Layout(m, l) => {
-                        let layout = &p.masters[m].layouts[l];
-                        (layout.part.clone(), adk_core::LayoutRef { master: m, layout: l }, format!("{} Layout", layout.name), layout.tree.clone(), layout.background.clone(), layout.rels.clone())
-                    }
-                };
-                slide.id = 0x7FFF_0000 + i as u32;
-                slide.xml = p.package.xml(&part).map(|d| d.root).unwrap_or_else(|_| slide.xml.clone());
-                slide.part = part;
-                slide.layout = layout;
-                slide.name = Some(name);
-                slide.tree = tree;
-                slide.background = background;
-                slide.rels = rels;
-                slide.hidden = false;
-                slide.transition = None;
-                slide.timing = None;
-                slide.notes = None;
-                slide.loaded = None;
-                proxies.push(std::sync::Arc::new(slide));
-            }
+            let proxies = master_proxies(p, &template);
             let real = std::mem::replace(&mut p.slides, proxies);
             let sections = std::mem::take(&mut p.sections);
             p.stash = Some(std::sync::Arc::new((real, sections)));
@@ -1393,11 +1366,7 @@ impl AppState {
         }
         self.commit_typing();
         self.change("Close Master View", |p| {
-            let pages = adk_core::master::pages(p);
-            let proxies = std::mem::take(&mut p.slides);
-            for (page, slide) in pages.into_iter().zip(proxies.iter()) {
-                adk_core::master::commit(p, page, slide.tree.clone(), slide.background.clone(), slide.rels.clone());
-            }
+            commit_master_proxies(p);
             if let Some(stash) = p.stash.take() {
                 let (slides, sections) = (*stash).clone();
                 p.slides = slides;
@@ -1408,6 +1377,76 @@ impl AppState {
         self.slide = self.master_return.min(self.pres.slides.len().saturating_sub(1));
         self.selected.clear();
         self.note("Ready");
+    }
+
+    /// The master page the current Slide Master view slide stands for.
+    pub fn master_page(&self) -> Option<adk_core::master::MasterPage> {
+        if !self.pres.master_view {
+            return None;
+        }
+        adk_core::master::pages(&self.pres).get(self.slide).copied()
+    }
+
+    /// Change the masters' layouts in Slide Master view: the pages are put
+    /// back first, `f` gets the real slides, and the pages are made again.
+    /// `f` gives the page to show after, by master and layout.
+    fn change_layouts(&mut self, label: &str, f: impl FnOnce(&mut adk_core::Presentation, &mut Vec<std::sync::Arc<adk_core::presentation::Slide>>) -> Result<adk_core::master::MasterPage, String>) {
+        if !self.pres.master_view {
+            return;
+        }
+        self.commit_typing();
+        let Some(template) = self.pres.slides.first().cloned() else { return };
+        let mut outcome = Err(String::new());
+        self.change(label, |p| {
+            commit_master_proxies(p);
+            let Some(stash) = p.stash.take() else { return };
+            let (mut slides, sections) = (*stash).clone();
+            outcome = f(p, &mut slides);
+            p.stash = Some(std::sync::Arc::new((slides, sections)));
+            p.slides = master_proxies(p, &template);
+        });
+        match outcome {
+            Ok(page) => {
+                self.slide = adk_core::master::pages(&self.pres).iter().position(|x| *x == page).unwrap_or(0);
+                self.selected.clear();
+            }
+            Err(why) if !why.is_empty() => self.note(&why),
+            Err(_) => {}
+        }
+    }
+
+    /// Insert Layout, after the current master's layouts.
+    pub fn insert_layout(&mut self) {
+        let m = match self.master_page() {
+            Some(adk_core::master::MasterPage::Master(m) | adk_core::master::MasterPage::Layout(m, _)) => m,
+            None => return,
+        };
+        self.change_layouts("Insert Layout", |p, _| {
+            let l = adk_core::master::add_layout(p, m, "Custom Layout").ok_or("The layout could not be made")?;
+            Ok(adk_core::master::MasterPage::Layout(m, l))
+        });
+    }
+
+    /// Rename the current layout.
+    pub fn rename_layout(&mut self, name: &str) {
+        let Some(adk_core::master::MasterPage::Layout(m, l)) = self.master_page() else { return };
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        self.change_layouts("Rename Layout", |p, _| {
+            adk_core::master::rename_layout(p, m, l, &name);
+            Ok(adk_core::master::MasterPage::Layout(m, l))
+        });
+    }
+
+    /// Delete the current layout, unless slides use it.
+    pub fn delete_layout(&mut self) {
+        let Some(adk_core::master::MasterPage::Layout(m, l)) = self.master_page() else { return };
+        self.change_layouts("Delete Layout", |p, slides| {
+            adk_core::master::delete_layout(p, slides, m, l)?;
+            Ok(adk_core::master::MasterPage::Layout(m, l.saturating_sub(1)))
+        });
     }
 
     pub fn theme_name(&self) -> String {
@@ -3365,6 +3404,51 @@ pub enum PictureFor {
     Background { all: bool },
 }
 
+/// Slide Master view's slides: one per master and layout, made from
+/// `template` with the page's part, shapes and background.
+fn master_proxies(p: &adk_core::Presentation, template: &adk_core::presentation::Slide) -> Vec<std::sync::Arc<adk_core::presentation::Slide>> {
+    let pages = adk_core::master::pages(p);
+    let mut proxies = Vec::new();
+    for (i, page) in pages.iter().enumerate() {
+        let mut slide = template.clone();
+        let (part, layout, name, tree, background, rels) = match *page {
+            adk_core::master::MasterPage::Master(m) => {
+                let master = &p.masters[m];
+                let blank = master.layouts.iter().position(|l| l.kind == "blank").unwrap_or(0);
+                (master.part.clone(), adk_core::LayoutRef { master: m, layout: blank }, format!("Slide Master {}", m + 1), master.tree.clone(), master.background.clone(), master.rels.clone())
+            }
+            adk_core::master::MasterPage::Layout(m, l) => {
+                let layout = &p.masters[m].layouts[l];
+                (layout.part.clone(), adk_core::LayoutRef { master: m, layout: l }, format!("{} Layout", layout.name), layout.tree.clone(), layout.background.clone(), layout.rels.clone())
+            }
+        };
+        slide.id = 0x7FFF_0000 + i as u32;
+        slide.xml = p.package.xml(&part).map(|d| d.root).unwrap_or_else(|_| slide.xml.clone());
+        slide.part = part;
+        slide.layout = layout;
+        slide.name = Some(name);
+        slide.tree = tree;
+        slide.background = background;
+        slide.rels = rels;
+        slide.hidden = false;
+        slide.transition = None;
+        slide.timing = None;
+        slide.notes = None;
+        slide.loaded = None;
+        proxies.push(std::sync::Arc::new(slide));
+    }
+    proxies
+}
+
+/// Put Slide Master view's slides back into the masters and layouts.
+fn commit_master_proxies(p: &mut adk_core::Presentation) {
+    let pages = adk_core::master::pages(p);
+    let proxies = std::mem::take(&mut p.slides);
+    for (page, slide) in pages.into_iter().zip(proxies.iter()) {
+        adk_core::master::commit(p, page, slide.tree.clone(), slide.background.clone(), slide.rels.clone());
+    }
+}
+
 /// A look the Format Painter carries: run properties, and a shape's fill
 /// and outline (each `None` when the source had none to give).
 #[derive(Debug, Clone)]
@@ -3769,6 +3853,33 @@ mod tests {
         s.undo();
         assert!(!s.pres.master_view);
         assert_eq!(s.pres.masters[0].tree[0].xfrm().unwrap().off.x.0, before.off.x.0);
+    }
+
+    #[test]
+    fn slide_master_view_adds_renames_and_deletes_layouts() {
+        use adk_core::master::MasterPage;
+        let mut s = fresh();
+        let slides = s.pres.slides.len();
+        s.open_master_view();
+        let layouts = s.pres.masters[0].layouts.len();
+        s.insert_layout();
+        assert_eq!(s.pres.masters[0].layouts.len(), layouts + 1);
+        assert_eq!(s.master_page(), Some(MasterPage::Layout(0, layouts)));
+        assert_eq!(s.pres.slides.len(), 1 + layouts + 1);
+        s.rename_layout("Quote");
+        assert_eq!(s.pres.masters[0].layouts[layouts].name, "Quote");
+        assert_eq!(s.current().unwrap().name.as_deref(), Some("Quote Layout"));
+        s.delete_layout();
+        assert_eq!(s.pres.masters[0].layouts.len(), layouts);
+        // The layout the first slide uses stays.
+        let used = s.pres.stash.as_ref().unwrap().0[0].layout.layout;
+        s.slide = 1 + used;
+        s.delete_layout();
+        assert_eq!(s.pres.masters[0].layouts.len(), layouts);
+        s.close_master_view();
+        assert_eq!(s.pres.slides.len(), slides);
+        s.undo();
+        assert!(s.pres.master_view);
     }
 
     #[test]

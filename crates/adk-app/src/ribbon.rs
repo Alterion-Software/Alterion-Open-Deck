@@ -958,6 +958,7 @@ impl Ribbon {
             (s.view, s.show_notes, s.zoom_percent(), s.prefs.show_ruler, s.prefs.show_grid, s.prefs.show_guides, s.prefs.snap_to_grid)
         };
         let master_view = k.host.state.read(cx).pres.master_view;
+        let master_layout = matches!(k.host.state.read(cx).master_page(), Some(adk_core::master::MasterPage::Layout(..)));
         let cx: &App = cx;
         vec![
             k.group(
@@ -987,6 +988,16 @@ impl Ribbon {
                         let from = s.slide;
                         s.start_show_as(from, crate::state::ShowMode::Reading)
                     }), cx),
+                ],
+            ),
+            k.group(
+                "Edit Master",
+                vec![
+                    k.big("master-insert-layout", "add-to-timeline", "Insert Layout", master_view, act(|s| s.insert_layout()), cx),
+                    col(vec![
+                        k.small("master-rename-layout", "text-styles", "Rename", master_layout, act(|s| s.dialog = Some(Dialog::RenameLayout)), cx),
+                        k.small("master-delete-layout", "trash", "Delete", master_layout, act(|s| s.delete_layout()), cx),
+                    ]),
                 ],
             ),
             k.group(
