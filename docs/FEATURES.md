@@ -128,7 +128,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Hidden slides skipped | done | `state.rs` |
 | Automatic advance from slide timings | done | `slideshow.rs` |
 | Hide slide | done | `ribbon.rs`, `thumbs.rs` |
-| Presenter view: current and next slide, notes, timer, clock, slide count | done (one window; no second-monitor placement) | `slideshow.rs` |
+| Presenter view: current and next slide, notes, timer, clock, slide count | done (with a second screen, the audience gets the slide full screen on a display other than the presenter's, in a window that closes with the show; with one screen, everything stays in one window; not tried live on more than one screen yet; no Swap Displays) | `slideshow.rs`, `workspace.rs` |
 | Pen and laser pointer, erase ink | done (Ctrl+P, Ctrl+L, Ctrl+A, E; ink is not kept on the slide) | `slideshow.rs` |
 | Rehearse timings | done (kept as each slide's advance-after time) | `state.rs` |
 | Record slide show (narration, video) | missing (no audio capture or encoder) | |

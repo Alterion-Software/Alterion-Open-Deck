@@ -73,6 +73,9 @@ pub struct Workspace {
     notes_for: (usize, u64),
     /// Whether the window was made full screen for the show.
     full_screen_for_show: bool,
+    /// Presenter View has opened the audience's window on another screen
+    /// (or found only one screen) for this show.
+    audience_asked: bool,
 }
 
 impl Workspace {
@@ -140,6 +143,7 @@ impl Workspace {
             come_forward: false,
             notes_for: (usize::MAX, u64::MAX),
             full_screen_for_show: false,
+            audience_asked: false,
         };
         this.start_timers(cx);
         window.focus(&this.shared.canvas_focus, cx);
@@ -496,6 +500,19 @@ impl Render for Workspace {
         let reading = self.state().read(cx).show.as_ref().is_some_and(|x| x.mode == crate::state::ShowMode::Reading);
         // Reading View is a show in the window: the title and status bars stay.
         let show_full = show && !reading;
+        // Presenter View with a second screen: the audience gets the slide
+        // full screen there.
+        let presenting = self.state().read(cx).show.as_ref().is_some_and(|x| x.mode == crate::state::ShowMode::Presenter);
+        if presenting && !self.audience_asked {
+            self.audience_asked = true;
+            let here = window.display(cx).map(|d| d.id());
+            let shared = self.shared.clone();
+            cx.defer(move |cx| {
+                crate::slideshow::open_audience(shared, here, cx);
+            });
+        } else if !presenting {
+            self.audience_asked = false;
+        }
         // The show takes the whole screen, and gives it back after.
         if show_full != self.full_screen_for_show {
             if show_full != window.is_fullscreen() {

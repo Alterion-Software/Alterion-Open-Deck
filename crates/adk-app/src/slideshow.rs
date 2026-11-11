@@ -66,6 +66,10 @@ pub struct SlideShow {
     stage_box: (f32, f32, f32, f32),
     drawing: bool,
     mode: Option<ShowMode>,
+    /// The audience's window on a second screen while the presenter has
+    /// Presenter View on the first: always the full slide, never focused,
+    /// closed when the show ends.
+    audience: bool,
 }
 
 /// How long a transition runs when the slide does not say.
@@ -89,6 +93,7 @@ impl SlideShow {
             stage_box: (0.0, 0.0, 1.0, 1.0),
             drawing: false,
             mode: None,
+            audience: false,
         }
     }
 
@@ -204,10 +209,21 @@ impl Render for SlideShow {
         for image in self.retired.drain(..) {
             let _ = window.drop_image(image);
         }
-        if !self.focus.is_focused(window) {
+        if !self.audience && !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);
         }
-        let Some(show) = self.state().read(cx).show.clone() else {
+        let mut show = self.state().read(cx).show.clone();
+        if self.audience {
+            match show.as_mut() {
+                Some(show) if show.mode == ShowMode::Presenter => show.mode = ShowMode::Full,
+                // The show ended, or left Presenter View: the screen is given back.
+                _ => {
+                    window.remove_window();
+                    return div().into_any_element();
+                }
+            }
+        }
+        let Some(show) = show else {
             if let Some((_, _, _, image)) = self.current.take() {
                 self.retired.push(image);
             }
@@ -635,4 +651,38 @@ impl SlideShow {
     fn state_mode(&self) -> Option<ShowMode> {
         self.mode
     }
+}
+
+/// Presenter View with a second screen: open the audience's window full
+/// screen on a display other than `presenter`'s. Nothing happens with one
+/// screen, where Presenter View keeps the slide in its own window.
+pub fn open_audience(shared: Shared, presenter: Option<gpui::DisplayId>, cx: &mut gpui::App) -> bool {
+    let displays = cx.displays();
+    if displays.len() < 2 {
+        return false;
+    }
+    let Some(display) = displays.iter().find(|d| Some(d.id()) != presenter).cloned() else { return false };
+    let options = gpui::WindowOptions {
+        window_bounds: Some(gpui::WindowBounds::Fullscreen(display.bounds())),
+        display_id: Some(display.id()),
+        focus: false,
+        titlebar: None,
+        window_decorations: Some(gpui::WindowDecorations::Client),
+        app_id: Some("alterion-open-deck".into()),
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        cx.new(|cx| {
+            let mut show = SlideShow::new(&shared, window, cx);
+            show.audience = true;
+            show
+        })
+    });
+    cx.spawn(async move |_| {
+        if let Err(why) = opening.await {
+            alterion_shell::applog::line(format_args!("audience window: could not open: {why:#}"));
+        }
+    })
+    .detach();
+    true
 }
