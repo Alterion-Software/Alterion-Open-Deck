@@ -1,7 +1,9 @@
-//! PowerPoint 97 to 2003 (.ppt) read: the slide size, and each slide's
-//! title and body text, in order, onto Title and Content slides. Pictures,
-//! shapes, formatting and notes are not read; the file is opened read only
-//! and saved as .pptx.
+//! PowerPoint 97 to 2003 (.ppt) read: the slide size, each slide's title
+//! and body text, in order, onto Title and Content slides, and the shapes
+//! drawn on each slide besides its placeholders: PNG and JPEG pictures, the
+//! common basic shapes with their fill and line colours, and text boxes
+//! with their text. Formatting, groups, freeforms, metafile pictures and
+//! notes are not read; the file is opened read only and saved as .pptx.
 //!
 //! A .ppt is a compound file (a small FAT file system in one file) holding
 //! a "PowerPoint Document" stream of records. Text is in one of two places:
@@ -148,6 +150,221 @@ const SLIDE_PERSIST: u16 = 0x03F3;
 const TEXT_HEADER: u16 = 0x0F9F;
 const TEXT_CHARS: u16 = 0x0FA0;
 const TEXT_BYTES: u16 = 0x0FA8;
+const DRAWING_GROUP: u16 = 0x040B;
+const SP_CONTAINER: u16 = 0xF004;
+const FBSE: u16 = 0xF007;
+const FSP: u16 = 0xF00A;
+const FOPT: u16 = 0xF00B;
+const CLIENT_TEXTBOX: u16 = 0xF00D;
+const CLIENT_ANCHOR: u16 = 0xF010;
+const CLIENT_DATA: u16 = 0xF011;
+const PLACEHOLDER_ATOM: u16 = 0x0BC3;
+
+/// One shape from a slide's drawing (`OfficeArtSpContainer`).
+#[derive(Debug, Default)]
+struct Drawn {
+    /// `OfficeArtFSP` instance: the shape type (1 rectangle, 3 ellipse,
+    /// 75 picture frame, 202 text box and so on).
+    kind: u16,
+    /// Left, top, right, bottom in master units.
+    anchor: Option<(i64, i64, i64, i64)>,
+    placeholder: bool,
+    texts: Texts,
+    /// Some(None) for no fill, Some(colour) for a fill colour.
+    fill: Option<Option<u32>>,
+    line: Option<Option<u32>>,
+    /// `pib`: which picture in the document's store, from 1.
+    blip: Option<u32>,
+}
+
+/// `OfficeArtCOLORREF` as RGB, unless it names a scheme or system colour.
+fn colour_ref(v: u32) -> Option<u32> {
+    if (v >> 24) & 0x18 != 0 {
+        return None;
+    }
+    Some(((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF))
+}
+
+fn i16_at(b: &[u8], at: usize) -> Option<i64> {
+    Some(i64::from(i16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?)))
+}
+
+fn i32_at(b: &[u8], at: usize) -> Option<i64> {
+    Some(i64::from(i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?)))
+}
+
+/// Every shape under `b` with an anchor on the slide, in drawing order.
+/// Groups, the drawing's own background and deleted shapes are passed
+/// over, and so are shapes inside groups (they are placed in the group's
+/// space, not the slide's).
+fn drawn_shapes(b: &[u8], out: &mut Vec<Drawn>) {
+    for r in records(b) {
+        if r.kind != SP_CONTAINER {
+            if r.container {
+                drawn_shapes(r.body, out);
+            }
+            continue;
+        }
+        let mut d = Drawn::default();
+        let mut skip = false;
+        for c in records(r.body) {
+            match c.kind {
+                FSP => {
+                    d.kind = c.instance;
+                    let flags = u32_at(c.body, 4).unwrap_or(0);
+                    // Group, child, patriarch, deleted, background.
+                    skip = flags & (0x1 | 0x2 | 0x4 | 0x8 | 0x400) != 0;
+                }
+                FOPT => {
+                    for i in 0..usize::from(c.instance) {
+                        let (Some(id), Some(v)) = (u16_at(c.body, i * 6), u32_at(c.body, i * 6 + 2)) else { break };
+                        match id & 0x3FFF {
+                            0x0104 => d.blip = Some(v),
+                            0x0181 => {
+                                if d.fill != Some(None) {
+                                    d.fill = Some(colour_ref(v));
+                                }
+                            }
+                            0x01BF if v & 0x0010_0000 != 0 && v & 0x10 == 0 => d.fill = Some(None),
+                            0x01C0 => {
+                                if d.line != Some(None) {
+                                    d.line = Some(colour_ref(v));
+                                }
+                            }
+                            0x01FF if v & 0x0008_0000 != 0 && v & 0x08 == 0 => d.line = Some(None),
+                            _ => {}
+                        }
+                    }
+                }
+                CLIENT_ANCHOR => {
+                    d.anchor = if c.body.len() >= 16 {
+                        (|| Some((i32_at(c.body, 4)?, i32_at(c.body, 0)?, i32_at(c.body, 8)?, i32_at(c.body, 12)?)))()
+                    } else {
+                        (|| Some((i16_at(c.body, 2)?, i16_at(c.body, 0)?, i16_at(c.body, 4)?, i16_at(c.body, 6)?)))()
+                    };
+                }
+                CLIENT_DATA => d.placeholder = has_record(c.body, PLACEHOLDER_ATOM),
+                CLIENT_TEXTBOX => drawing_text(c.body, &mut d.texts),
+                _ => {}
+            }
+        }
+        if !skip && d.anchor.is_some() {
+            out.push(d);
+        }
+    }
+}
+
+fn has_record(b: &[u8], kind: u16) -> bool {
+    records(b).iter().any(|r| r.kind == kind || (r.container && has_record(r.body, kind)))
+}
+
+/// The document's pictures, by `pib` from 1: the bytes and extension of
+/// each PNG or JPEG in its picture store (others are None).
+fn pictures(doc: &Record, pictures_stream: Option<&[u8]>) -> Vec<Option<(Vec<u8>, &'static str)>> {
+    fn entries<'a>(b: &'a [u8], out: &mut Vec<&'a [u8]>) {
+        for r in records(b) {
+            if r.kind == FBSE {
+                out.push(r.body);
+            } else if r.container {
+                entries(r.body, out);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for g in records(doc.body).iter().filter(|r| r.kind == DRAWING_GROUP) {
+        entries(g.body, &mut found);
+    }
+    found
+        .into_iter()
+        .map(|fbse| {
+            let name_len = usize::from(*fbse.get(33)?);
+            let embedded = fbse.get(36 + name_len..).filter(|b| b.len() >= 8);
+            let blip = match embedded {
+                Some(b) => b,
+                None => pictures_stream?.get(u32_at(fbse, 28)? as usize..)?,
+            };
+            blip_bytes(blip)
+        })
+        .collect()
+}
+
+/// A PNG or JPEG blip record's picture.
+fn blip_bytes(b: &[u8]) -> Option<(Vec<u8>, &'static str)> {
+    let r = records(b).into_iter().next()?;
+    let (ext, two_ids) = match r.kind {
+        0xF01E => ("png", r.instance == 0x6E1),
+        0xF01D | 0xF02A => ("jpg", matches!(r.instance, 0x46B | 0x6E3)),
+        _ => return None,
+    };
+    let start = 16 + if two_ids { 16 } else { 0 } + 1;
+    let data = r.body.get(start..)?.to_vec();
+    crate::edit::image_size(&data).map(|_| (data, ext))
+}
+
+/// The DrawingML preset for an `OfficeArtFSP` shape type, for the common
+/// basic shapes.
+fn preset_for(kind: u16) -> Option<&'static str> {
+    Some(match kind {
+        1 => "rect",
+        2 => "roundRect",
+        3 => "ellipse",
+        4 => "diamond",
+        5 => "triangle",
+        6 => "rtTriangle",
+        7 => "parallelogram",
+        8 => "trapezoid",
+        9 => "hexagon",
+        10 => "octagon",
+        12 => "star5",
+        13 => "rightArrow",
+        20 => "line",
+        66 => "leftArrow",
+        67 => "downArrow",
+        68 => "upArrow",
+        74 => "heart",
+        _ => return None,
+    })
+}
+
+/// Put a slide's drawn shapes (not its placeholders) on slide `index`.
+fn place_drawn(pres: &mut Presentation, index: usize, drawn: &[Drawn], pictures: &[Option<(Vec<u8>, &'static str)>]) {
+    use crate::shape::Fill;
+    use crate::theme::Colour;
+    let emu = |v: i64| v * 914_400 / 576;
+    for d in drawn.iter().filter(|d| !d.placeholder) {
+        let Some((l, t, r, b)) = d.anchor else { continue };
+        let xfrm = crate::shape::Xfrm::new(emu(l), emu(t), emu((r - l).max(0)), emu((b - t).max(0)));
+        if let Some((bytes, ext)) = d.blip.and_then(|n| pictures.get((n as usize).checked_sub(1)?)).and_then(Option::as_ref) {
+            crate::edit::add_picture(pres, index, bytes.clone(), ext, xfrm, &format!("Picture.{ext}"));
+            continue;
+        }
+        let text: Vec<&str> = d.texts.iter().map(|(_, t)| t.as_str()).collect();
+        let text = text.join("\r");
+        let Some(slide) = pres.slide_mut(index) else { return };
+        let id = slide.next_shape_id();
+        let mut shape = match preset_for(d.kind) {
+            Some(preset) if d.kind != 202 => crate::shape::new_preset(id, preset, "Shape", xfrm),
+            // A text box, or a shape this does not draw that has text.
+            _ if !text.is_empty() => crate::shape::new_text_box(id, xfrm),
+            _ => continue,
+        };
+        if let Shape::Sp(sp) = &mut shape {
+            if let Some(fill) = d.fill {
+                sp.props.fill = Some(fill.map_or(Fill::None, |rgb| Fill::Solid(Colour::srgb(rgb))));
+            }
+            if let Some(line) = d.line {
+                let mut ln = sp.props.line.clone().unwrap_or_default();
+                ln.fill = Some(line.map_or(Fill::None, |rgb| Fill::Solid(Colour::srgb(rgb))));
+                sp.props.line = Some(ln);
+            }
+            if !text.is_empty() {
+                let body = sp.text.get_or_insert_with(TextBody::empty);
+                set_lines(body, &text);
+            }
+        }
+        slide.tree.push(shape);
+    }
+}
 
 fn text_of(r: &Record) -> Option<String> {
     match r.kind {
@@ -207,14 +424,29 @@ pub fn read(bytes: &[u8]) -> Result<Presentation, String> {
             }
         }
     }
-    // Newer writers leave the slide list empty and keep text in drawings.
+    let drawings: Vec<Vec<Drawn>> = top
+        .iter()
+        .filter(|r| r.kind == SLIDE)
+        .map(|r| {
+            let mut d = Vec::new();
+            drawn_shapes(r.body, &mut d);
+            d
+        })
+        .collect();
+    let stored = top.iter().find(|r| r.kind == DOCUMENT).map(|d| pictures(d, streams.iter().find(|(n, _)| n == "Pictures").map(|(_, b)| b.as_slice()))).unwrap_or_default();
+    // Newer writers leave the slide list empty and keep text in drawings,
+    // in the placeholders' text boxes.
     if listed.iter().all(|s| s.is_empty()) {
         let drawn: Vec<Texts> = top
             .iter()
             .filter(|r| r.kind == SLIDE)
-            .map(|r| {
-                let mut t = Vec::new();
-                drawing_text(r.body, &mut t);
+            .zip(&drawings)
+            .map(|(r, shapes)| {
+                let mut t: Texts = shapes.iter().filter(|d| d.placeholder).flat_map(|d| d.texts.clone()).collect();
+                // A drawing with no shape records to go by: all its text.
+                if shapes.is_empty() {
+                    drawing_text(r.body, &mut t);
+                }
                 t
             })
             .collect();
@@ -234,7 +466,7 @@ pub fn read(bytes: &[u8]) -> Result<Presentation, String> {
     let pick = |name: &str| layouts.iter().find(|(_, n)| n == name).map(|(r, _)| *r);
     let content = pick("Title and Content").unwrap_or(LayoutRef { master: 0, layout: 0 });
     let title_only = pick("Title Only").unwrap_or(content);
-    for texts in &listed {
+    for (n, texts) in listed.iter().enumerate() {
         let has_body = texts.iter().any(|(title, _)| !title);
         let at = pres.slides.len().checked_sub(1);
         let index = pres.add_slide(if has_body { content } else { title_only }, at).map_err(|e| format!("{e:?}"))?;
@@ -252,6 +484,9 @@ pub fn read(bytes: &[u8]) -> Result<Presentation, String> {
             }
         }
         slide.tree.retain(|s: &Shape| s.placeholder().is_none_or(|p| p.is_title() || has_body));
+        if let Some(drawn) = drawings.get(n) {
+            place_drawn(&mut pres, index, drawn, &stored);
+        }
     }
     let _ = pres.delete_slide(0);
     pres.sections.clear();
@@ -298,17 +533,29 @@ mod tests {
     /// A compound file of 512-byte sectors holding one stream, big enough
     /// to skip the mini stream.
     fn compound(name: &str, data: &[u8]) -> Vec<u8> {
-        let mut data = data.to_vec();
-        data.resize(data.len().max(4096), 0);
-        let size = data.len();
-        let data_sectors = size.div_ceil(512);
-        // Sector 0: the FAT; sector 1: the directory; then the stream.
+        compound_of(&[(name, data)])
+    }
+
+    /// The same with several streams, one after the other.
+    fn compound_of(streams: &[(&str, &[u8])]) -> Vec<u8> {
+        // Sector 0: the FAT; sector 1: the directory; then the streams.
         let mut fat = vec![FREE; 128];
         fat[0] = 0xFFFF_FFFD;
         fat[1] = END;
-        for i in 0..data_sectors {
-            fat[2 + i] = if i + 1 == data_sectors { END } else { (3 + i) as u32 };
+        let mut body = Vec::new();
+        let mut placed = Vec::new();
+        for (name, data) in streams {
+            let mut data = data.to_vec();
+            data.resize(data.len().max(4096).div_ceil(512) * 512, 0);
+            let first = 2 + body.len() / 512;
+            let count = data.len() / 512;
+            for i in 0..count {
+                fat[first + i] = if i + 1 == count { END } else { (first + i + 1) as u32 };
+            }
+            placed.push((*name, first as u32, data.len() as u32));
+            body.extend(data);
         }
+        let data_sectors = body.len() / 512;
         let mut header = vec![0u8; 512];
         header[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
         header[26..28].copy_from_slice(&3u16.to_le_bytes());
@@ -337,12 +584,14 @@ mod tests {
             e
         };
         let mut dir = entry("Root Entry", 5, END, 0);
-        dir.extend(entry(name, 2, 2, size as u32));
+        for (name, start, size) in placed {
+            dir.extend(entry(name, 2, start, size));
+        }
         dir.resize(512, 0);
         let mut out = header;
         out.extend(fat.iter().flat_map(|v| v.to_le_bytes()));
         out.extend(dir);
-        out.extend(&data);
+        out.extend(&body);
         out.resize(512 * (3 + data_sectors), 0);
         out
     }
@@ -377,5 +626,74 @@ mod tests {
         assert_eq!(body, vec!["One\nTwo".to_string()]);
         assert_eq!(pres.slide(1).unwrap().title().as_deref(), Some("Thanks"));
         assert!(read(b"not a compound file at all").is_err());
+    }
+
+    #[test]
+    fn pictures_shapes_and_text_boxes_come_from_the_drawing() {
+        let chars = |s: &str| s.encode_utf16().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>();
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend(4u32.to_be_bytes());
+        png.extend(3u32.to_be_bytes());
+        png.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        let mut blip_body = vec![0u8; 17];
+        blip_body.extend(&png);
+        let pictures_stream = record(0xF01E, 0x6E0, false, &blip_body);
+        let mut fbse = vec![0u8; 36];
+        fbse[28..32].copy_from_slice(&0u32.to_le_bytes());
+        let store = record(0xF001, 1, true, &record(FBSE, 6, false, &fbse));
+        let group = record(DRAWING_GROUP, 0, true, &record(0xF000, 0, true, &store));
+
+        let anchor = |l: i16, t: i16, r: i16, b: i16| [t, l, r, b].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let shape = |kind: u16, opts: &[(u16, u32)], anchor_body: Vec<u8>, extra: Vec<u8>| {
+            let mut fsp = 1024u32.to_le_bytes().to_vec();
+            fsp.extend(0xA00u32.to_le_bytes());
+            let mut body = record(FSP, kind, false, &fsp);
+            let fopt: Vec<u8> = opts.iter().flat_map(|(id, v)| id.to_le_bytes().into_iter().chain(v.to_le_bytes())).collect();
+            body.extend(record(FOPT, opts.len() as u16, false, &fopt));
+            body.extend(record(CLIENT_ANCHOR, 0, false, &anchor_body));
+            body.extend(extra);
+            record(SP_CONTAINER, 0, true, &body)
+        };
+        let mut tree = Vec::new();
+        // The title placeholder, with its text in the drawing.
+        let mut title_text = record(TEXT_HEADER, 0, false, &0u32.to_le_bytes());
+        title_text.extend(record(TEXT_CHARS, 0, false, &chars("Results")));
+        let mut title_extra = record(CLIENT_DATA, 0, true, &record(PLACEHOLDER_ATOM, 0, false, &[0; 8]));
+        title_extra.extend(record(CLIENT_TEXTBOX, 0, true, &title_text));
+        tree.extend(shape(1, &[], anchor(100, 50, 5000, 500), title_extra));
+        tree.extend(shape(75, &[(0x4104, 1)], anchor(576, 576, 1152, 1008), Vec::new()));
+        tree.extend(shape(3, &[(0x0181, 0x0000FF), (0x01FF, 0x0008_0000)], anchor(1500, 1000, 2076, 1576), Vec::new()));
+        let mut note = record(TEXT_HEADER, 0, false, &4u32.to_le_bytes());
+        note.extend(record(TEXT_BYTES, 0, false, b"Source: survey"));
+        tree.extend(shape(202, &[], anchor(100, 3000, 3000, 3200), record(CLIENT_TEXTBOX, 0, true, &note)));
+        let drawing = record(0x040C, 0, true, &record(0xF002, 0, true, &record(0xF003, 0, true, &tree)));
+        let slide = record(SLIDE, 0, true, &drawing);
+
+        let mut atom = Vec::new();
+        atom.extend((5760u32).to_le_bytes());
+        atom.extend((3240u32).to_le_bytes());
+        atom.resize(40, 0);
+        let mut doc_body = record(DOCUMENT_ATOM, 0, false, &atom);
+        doc_body.extend(group);
+        let mut stream = record(DOCUMENT, 0, true, &doc_body);
+        stream.extend(slide);
+        let file = compound_of(&[("PowerPoint Document", &stream), ("Pictures", &pictures_stream)]);
+
+        let pres = read(&file).unwrap();
+        assert_eq!(pres.slides.len(), 1);
+        let slide = pres.slide(0).unwrap();
+        assert_eq!(slide.title().as_deref(), Some("Results"));
+        let picture = slide.tree.iter().find(|s| matches!(s, Shape::Pic(_))).expect("the picture came in");
+        assert_eq!(picture.xfrm().map(|x| (x.off.x.0, x.ext.cx.0)), Some((914_400, 914_400)));
+        let oval = slide.tree.iter().find_map(|s| match s {
+            Shape::Sp(sp) if sp.props.geometry.as_ref().is_some_and(|g| format!("{g:?}").contains("ellipse")) => Some(sp),
+            _ => None,
+        });
+        let oval = oval.expect("the ellipse came in");
+        assert_eq!(oval.props.fill, Some(crate::shape::Fill::Solid(crate::theme::Colour::srgb(0xFF0000))));
+        assert_eq!(oval.props.line.as_ref().and_then(|l| l.fill.clone()), Some(crate::shape::Fill::None));
+        assert!(slide.tree.iter().filter_map(Shape::text).any(|t| t.plain_text() == "Source: survey"));
+        // The title's text is not drawn twice.
+        assert_eq!(slide.tree.iter().filter_map(Shape::text).filter(|t| t.plain_text() == "Results").count(), 1);
     }
 }

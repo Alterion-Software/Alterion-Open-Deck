@@ -26,8 +26,8 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Save .pptx (round trip keeps unknown parts) | done | `adk-core/src/pptx/mod.rs`, `state.rs` |
 | Save As with format picker (.pptx, .potx, .ppsx), overwrite question | done | `browser.rs`, `dialogs.rs` |
 | A template opens as a new untitled presentation | done | `state.rs` |
-| Open / save .odp | done (pages, size, text with bold, italic, underline, size, colour, font, alignment and lists, common shapes with fill, pictures, notes, hidden slides; master drawings, animations and charts are not carried; a table is written as its text) | `adk-core/src/odp.rs` |
-| Open .ppt (binary) | partial (read only: slide size, each slide's title and body text, in order; no pictures, shapes, formatting or notes) | `adk-core/src/ppt.rs` |
+| Open / save .odp | done (pages, size, text with bold, italic, underline, size, colour, font, alignment and lists, common shapes with fill, pictures, notes, hidden slides, tables as tables with their cells' text, column widths and row heights; master drawings, animations, charts, table cell styles and merges are not carried) | `adk-core/src/odp.rs` |
+| Open .ppt (binary) | partial (read only: slide size, each slide's title and body text in order, and the drawn shapes besides placeholders: PNG and JPEG pictures, the common basic shapes with fill and line colours, text boxes with their text; no formatting, groups, freeforms, metafile pictures or notes; tested on built files only, no real .ppt to hand) | `adk-core/src/ppt.rs` |
 | New: blank presentation and theme gallery | done (four built-in themes, drawn as tiles) | `backstage.rs`, `adk-core/src/templates.rs` |
 | Home: recent files | done | `backstage.rs`, `state.rs` |
 | Info: statistics, properties, title and author | done | `backstage.rs` |

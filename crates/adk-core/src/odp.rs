@@ -6,7 +6,8 @@
 //! (rectangles, ellipses and the common custom shapes, with their fill),
 //! pictures and speaker notes. Writing goes the other way. What ODF has and
 //! this model does not carry across (master drawings, animations, charts)
-//! is left out either way; a table is written as its cells' text.
+//! is left out either way; a table goes both ways as a table of its cells'
+//! text, column widths and row heights, without cell styles or merges.
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
@@ -160,6 +161,42 @@ fn find<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
 struct Reader<'a> {
     styles: HashMap<String, Look>,
     files: &'a HashMap<String, Vec<u8>>,
+    /// Table column widths and row heights, by style name.
+    sizes: HashMap<String, i64>,
+}
+
+/// `style:column-width` and `style:row-height` of the table styles under `e`.
+fn table_sizes(e: &Element, into: &mut HashMap<String, i64>) {
+    if e.name == "style:style"
+        && let Some(name) = e.attr("style:name")
+    {
+        let size = e
+            .child("style:table-column-properties")
+            .and_then(|p| p.attr("style:column-width"))
+            .or_else(|| e.child("style:table-row-properties").and_then(|p| p.attr("style:row-height").or(p.attr("style:min-row-height"))))
+            .and_then(length);
+        if let Some(size) = size {
+            into.insert(name.to_string(), size);
+        }
+    }
+    for c in e.elements() {
+        table_sizes(c, into);
+    }
+}
+
+/// The `a:tbl` in a table frame's kept XML.
+fn tbl_mut(e: &mut Element) -> Option<&mut Element> {
+    if crate::xml::local(&e.name) == "tbl" {
+        return Some(e);
+    }
+    e.elements_mut().find_map(tbl_mut)
+}
+
+fn tbl(e: &Element) -> Option<&Element> {
+    if crate::xml::local(&e.name) == "tbl" {
+        return Some(e);
+    }
+    e.elements().find_map(tbl)
 }
 
 impl Reader<'_> {
@@ -251,6 +288,68 @@ impl Reader<'_> {
         Look { size: Some(size), ..Look::default() }
     }
 
+    /// `table:table` as a table frame: its cells' text, column widths and
+    /// row heights (or the frame's, shared out, where styles do not say).
+    fn table(&self, table: &Element, id: u32, xfrm: Xfrm) -> Option<Shape> {
+        let mut columns: Vec<Option<i64>> = Vec::new();
+        for c in table.elements().filter(|c| c.name == "table:table-column") {
+            let repeat = c.attr("table:number-columns-repeated").and_then(|n| n.parse::<usize>().ok()).unwrap_or(1).min(75);
+            let width = c.attr("table:style-name").and_then(|n| self.sizes.get(n).copied());
+            columns.extend(std::iter::repeat_n(width, repeat));
+        }
+        let rows: Vec<&Element> = table
+            .elements()
+            .flat_map(|e| if e.name == "table:table-header-rows" || e.name == "table:table-rows" { e.elements().collect::<Vec<_>>() } else { vec![e] })
+            .filter(|e| e.name == "table:table-row")
+            .collect();
+        let cells: Vec<Vec<String>> = rows
+            .iter()
+            .map(|r| {
+                r.elements()
+                    .filter(|c| c.name == "table:table-cell" || c.name == "table:covered-table-cell")
+                    .map(|c| self.body(c, &Look::default()).plain_text())
+                    .collect()
+            })
+            .collect();
+        let cols = cells.iter().map(Vec::len).max().unwrap_or(0).max(columns.len());
+        if rows.is_empty() || cols == 0 {
+            return None;
+        }
+        let Shape::Frame(mut frame) = crate::edit::new_table(id, rows.len(), cols, xfrm) else { return None };
+        let even_w = xfrm.ext.cx.0 / cols as i64;
+        let even_h = (xfrm.ext.cy.0 / rows.len() as i64).max(1);
+        let widths: Vec<i64> = (0..cols).map(|i| columns.get(i).copied().flatten().unwrap_or(even_w)).collect();
+        let heights: Vec<i64> = rows.iter().map(|r| r.attr("table:style-name").and_then(|n| self.sizes.get(n).copied()).unwrap_or(even_h)).collect();
+        let t = tbl_mut(&mut frame.xml)?;
+        if let Some(grid) = t.child_mut("tblGrid") {
+            for (g, w) in grid.elements_mut().zip(&widths) {
+                g.set_attr("w", w.to_string());
+            }
+        }
+        for (tr, h) in t.elements_mut().filter(|e| e.is("tr")).zip(&heights) {
+            tr.set_attr("h", h.to_string());
+        }
+        for (r, row) in cells.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                if !text.is_empty() {
+                    crate::edit::set_table_cell(&mut frame, r, c, text);
+                }
+            }
+        }
+        let mut size = xfrm;
+        size.ext.cx = Emu(widths.iter().sum());
+        size.ext.cy = Emu(heights.iter().sum());
+        if let Some(ext) = frame.xml.child_mut("xfrm").and_then(|x| x.child_mut("ext")) {
+            ext.set_attr("cx", size.ext.cx.0.to_string());
+            ext.set_attr("cy", size.ext.cy.0.to_string());
+        }
+        let mut shape = crate::pptx::shape::read_shape(&frame.xml);
+        if let Shape::Frame(f) = &mut shape {
+            f.kind = crate::shape::FrameKind::Table;
+        }
+        Some(shape)
+    }
+
     fn shapes(&self, parent: &Element, pres: &mut Presentation, slide: usize) {
         for e in parent.elements() {
             let style = self.look(e.attr("draw:style-name").or(e.attr("presentation:style-name")));
@@ -265,6 +364,14 @@ impl Reader<'_> {
                     {
                         let ext = href.rsplit('.').next().unwrap_or("png").to_string();
                         crate::edit::add_picture(pres, slide, bytes.clone(), &ext, xfrm, href);
+                        continue;
+                    }
+                    if let Some(table) = e.child("table:table") {
+                        if let Some(s) = pres.slide_mut(slide)
+                            && let Some(shape) = self.table(table, s.next_shape_id(), xfrm)
+                        {
+                            s.tree.push(shape);
+                        }
                         continue;
                     }
                     let Some(tb) = e.child("draw:text-box") else { continue };
@@ -340,7 +447,12 @@ pub fn read(bytes: &[u8]) -> Result<Presentation, String> {
         pres.slide_size = Size { cx: Emu(w), cy: Emu(h) };
     }
     let blank = pres.layouts().into_iter().find(|(_, name)| name == "Blank").map_or(LayoutRef { master: 0, layout: 0 }, |(r, _)| r);
-    let reader = Reader { styles, files: &files };
+    let mut sizes = HashMap::new();
+    if let Some(s) = &styles_doc {
+        table_sizes(s, &mut sizes);
+    }
+    table_sizes(&content, &mut sizes);
+    let reader = Reader { styles, files: &files, sizes };
     let presentation = find(&content, "office:presentation").ok_or("the file holds no presentation")?;
     let pages: Vec<&Element> = presentation.elements().filter(|e| e.name == "draw:page").collect();
     for page in &pages {
@@ -576,11 +688,36 @@ impl Writer<'_> {
                 if rows.is_empty() {
                     return;
                 }
-                let mut tb = Element::new("draw:text-box");
-                for row in rows {
-                    tb.children.push(Node::Element(Element::new("text:p").with_text(row.join("\t"))));
+                let grid = tbl(&f.xml);
+                let widths: Vec<i64> = grid.and_then(|t| t.child("tblGrid")).map(|g| g.elements().filter_map(|c| c.attr_i64("w")).collect()).unwrap_or_default();
+                let heights: Vec<i64> = grid.map(|t| t.children_named("tr").filter_map(|r| r.attr_i64("h")).collect()).unwrap_or_default();
+                let mut table = Element::new("table:table");
+                let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                for c in 0..cols {
+                    let mut column = Element::new("table:table-column");
+                    if let Some(w) = widths.get(c) {
+                        let name = self.style("table-column", Element::new("style:table-column-properties").with_attr("style:column-width", cm(*w)));
+                        column.set_attr("table:style-name", name);
+                    }
+                    table.children.push(Node::Element(column));
                 }
-                page.children.push(Node::Element(at(Element::new("draw:frame")).with_child(tb)));
+                for (r, row) in rows.iter().enumerate() {
+                    let mut tr = Element::new("table:table-row");
+                    if let Some(h) = heights.get(r) {
+                        let name = self.style("table-row", Element::new("style:table-row-properties").with_attr("style:row-height", cm(*h)));
+                        tr.set_attr("table:style-name", name);
+                    }
+                    for c in 0..cols {
+                        let text = row.get(c).map(String::as_str).unwrap_or("");
+                        let mut cell = Element::new("table:table-cell");
+                        for line in text.split('\n') {
+                            cell.children.push(Node::Element(Element::new("text:p").with_text(line)));
+                        }
+                        tr.children.push(Node::Element(cell));
+                    }
+                    table.children.push(Node::Element(tr));
+                }
+                page.children.push(Node::Element(at(Element::new("draw:frame")).with_child(table)));
             }
             _ => {}
         }
@@ -718,6 +855,14 @@ mod tests {
         let id = s.next_shape_id();
         s.tree.push(crate::shape::new_preset(id, "ellipse", "Oval", Xfrm::new(4_000_000, 2_000_000, 1_000_000, 1_000_000)));
         pres.set_notes(0, "Say hello").unwrap();
+        let s = pres.slide_mut(0).unwrap();
+        let id = s.next_shape_id();
+        let mut table = crate::edit::new_table(id, 2, 3, Xfrm::new(500_000, 3_000_000, 6_000_000, 800_000));
+        if let Shape::Frame(f) = &mut table {
+            crate::edit::set_table_cell(f, 0, 0, "Region");
+            crate::edit::set_table_cell(f, 1, 2, "42");
+        }
+        s.tree.push(table);
 
         let bytes = write(&pres).unwrap();
         assert_eq!(&bytes[30..38], b"mimetype");
@@ -742,5 +887,17 @@ mod tests {
         let oval = slide.tree.iter().find(|s| matches!(s, Shape::Sp(sp) if preset_of(sp) == "ellipse"));
         assert_eq!(oval.and_then(Shape::xfrm).map(|x| x.off.x.0), Some(4_000_000));
         assert_eq!(slide.notes_text(), "Say hello");
+        let table = slide.tree.iter().find_map(|s| match s {
+            Shape::Frame(f) if f.kind == crate::shape::FrameKind::Table => Some(f),
+            _ => None,
+        });
+        let table = table.expect("the table came back as a table");
+        let cells = crate::edit::table_text(table);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0], vec!["Region", "", ""]);
+        assert_eq!(cells[1][2], "42");
+        let x = table.xfrm.unwrap();
+        assert!((x.ext.cx.0 - 6_000_000).abs() < 100, "{x:?}");
+        assert!((x.off.y.0 - 3_000_000).abs() < 100);
     }
 }
