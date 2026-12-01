@@ -2,9 +2,9 @@
 //! to its chart part (`c:chartSpace`), and Insert > Chart.
 //!
 //! The values live in the part's caches, which is what PowerPoint draws
-//! from too. No workbook is embedded: PowerPoint shows the chart and says
-//! the linked data is not available when asked to edit it there; here the
-//! data is edited with Chart Data.
+//! from too. A small workbook with the same data is embedded beside each
+//! chart this writes (`c:externalData`), so PowerPoint's Edit Data opens it
+//! in Excel; here the data is edited with Chart Data, which writes both.
 
 use crate::pptx::package::{relative_target, resolve};
 use crate::presentation::Presentation;
@@ -200,6 +200,99 @@ fn column(i: usize) -> String {
     s
 }
 
+/// The relationship from a chart part to its embedded workbook.
+pub const WORKBOOK_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package";
+pub const WORKBOOK_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// The chart's data as a minimal .xlsx: one sheet, `Sheet1`, with the
+/// categories down column A from row 2 and each series in a column from B,
+/// its name in row 1, where the chart part's references point.
+pub fn workbook(chart: &Chart) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let cell_text = |r: usize, c: usize, text: &str| format!(r#"<c r="{}{}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#, column(c), r, escape(text));
+    let mut rows = String::new();
+    let mut header = cell_text(1, 0, " ");
+    for (i, (name, _)) in chart.series.iter().enumerate() {
+        header.push_str(&cell_text(1, i + 1, name));
+    }
+    rows.push_str(&format!(r#"<row r="1">{header}</row>"#));
+    for (n, category) in chart.categories.iter().enumerate() {
+        let r = n + 2;
+        let mut row = cell_text(r, 0, category);
+        for (i, (_, values)) in chart.series.iter().enumerate() {
+            if let Some(v) = values.get(n) {
+                row.push_str(&format!(r#"<c r="{}{}"><v>{}</v></c>"#, column(i + 1), r, v));
+            }
+        }
+        rows.push_str(&format!(r#"<row r="{r}">{row}</row>"#));
+    }
+    let decl = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>"#;
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let files: [(&str, String); 6] = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"{decl}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(r#"{decl}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/workbook.xml",
+            format!(r#"{decl}<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>"#),
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            format!(r#"{decl}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rel}/styles" Target="styles.xml"/></Relationships>"#),
+        ),
+        (
+            "xl/styles.xml",
+            format!(r#"{decl}<styleSheet xmlns="{main}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#),
+        ),
+        ("xl/worksheets/sheet1.xml", format!(r#"{decl}<worksheet xmlns="{main}"><sheetData>{rows}</sheetData></worksheet>"#)),
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    for (name, text) in files {
+        zip.start_file(name, options).map_err(|e| e.to_string())?;
+        zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// Write `chart` into `part` with its workbook beside it: the workbook the
+/// part already links to is replaced, else a new one is made and linked.
+fn put_chart(pres: &mut Presentation, part: &str, chart: &Chart) {
+    use crate::pptx::package::rels_name;
+    let mut rels = pres.package.rels_of(part).unwrap_or_default();
+    let linked = rels.items.iter().find(|r| r.kind == WORKBOOK_REL && !r.external).map(|r| (r.id.clone(), resolve(part, &r.target)));
+    let (rid, book) = match linked {
+        Some(found) => found,
+        None => {
+            let book = pres.free_part("ppt/embeddings/Microsoft_Excel_Worksheet{}.xlsx");
+            let rid = rels.add(WORKBOOK_REL, relative_target(part, &book));
+            pres.package.put(&rels_name(part), rels.to_bytes());
+            (rid, book)
+        }
+    };
+    let mut root = write(chart);
+    match workbook(chart) {
+        Ok(bytes) => {
+            pres.package.put(&book, bytes);
+            root.children.push(Node::Element(el("c:externalData").with_attr("r:id", rid).with_child(val("c:autoUpdate", "0"))));
+        }
+        Err(_) => pres.package.remove(&book),
+    }
+    pres.package.put(part, crate::xml::Document::new(root).to_bytes());
+}
+
 /// A chart part for `chart`.
 pub fn write(chart: &Chart) -> Element {
     let rows = chart.categories.len();
@@ -299,7 +392,7 @@ pub fn set(pres: &mut Presentation, index: usize, frame: &Frame, chart: &Chart) 
         if chart.title.is_none() {
             chart.title = of(pres, index, frame).and_then(|c| c.title);
         }
-        pres.package.put(&part, crate::xml::Document::new(write(&chart)).to_bytes());
+        put_chart(pres, &part, &chart);
     }
 }
 
@@ -307,7 +400,7 @@ pub fn set(pres: &mut Presentation, index: usize, frame: &Frame, chart: &Chart) 
 /// new shape's id.
 pub fn insert(pres: &mut Presentation, index: usize, chart: &Chart, xfrm: Xfrm) -> Option<u32> {
     let part = pres.free_part("ppt/charts/chart{}.xml");
-    pres.package.put(&part, crate::xml::Document::new(write(chart)).to_bytes());
+    put_chart(pres, &part, chart);
     let slide = pres.slide_mut(index)?;
     let rel = slide.rels.add(REL, relative_target(&slide.part, &part));
     let id = slide.next_shape_id();
@@ -354,6 +447,24 @@ mod tests {
         assert_eq!(chart.kind, Kind::Pie);
         assert_eq!(chart.categories, vec!["Yes".to_string(), "No".to_string()]);
         assert_eq!(chart.series, vec![("Votes".to_string(), vec![12.0, 5.0])]);
+
+        // One workbook, linked from the chart, holding the edited data.
+        let part = part_of(&back, 0, &frame).unwrap();
+        let rels = back.package.rels_of(&part).unwrap();
+        let link = rels.items.iter().find(|r| r.kind == WORKBOOK_REL).expect("the chart links its workbook");
+        let book = resolve(&part, &link.target);
+        let books = back.package.parts.iter().filter(|p| p.name.ends_with(".xlsx")).count();
+        assert_eq!(books, 1);
+        let root = back.package.xml(&part).unwrap().root;
+        assert_eq!(root.child("externalData").and_then(|e| e.attr("r:id")), Some(link.id.as_str()));
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(back.package.get(&book).unwrap().to_vec())).unwrap();
+        let mut sheet = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut sheet).unwrap();
+        assert!(sheet.contains(r#"<c r="A2" t="inlineStr"><is><t xml:space="preserve">Yes</t>"#), "{sheet}");
+        assert!(sheet.contains(r#"<c r="B3"><v>5</v></c>"#), "{sheet}");
+        assert!(sheet.contains(">Votes<"));
+        let types = String::from_utf8(back.package.get("[Content_Types].xml").unwrap().to_vec()).unwrap();
+        assert!(types.contains(r#"Extension="xlsx""#), "{types}");
         assert_eq!(Chart::from_text(Kind::Bar, &Chart::sample(Kind::Bar).to_text()), Some(Chart::sample(Kind::Bar)));
     }
 }

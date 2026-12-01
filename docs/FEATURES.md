@@ -85,7 +85,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Text box | done | `state.rs` |
 | Header and footer: date, slide number, footer, skip title slide, apply or apply to all | done | `dialogs.rs`, `adk-core/src/edit.rs` |
 | Hyperlink on text or shape | done | `dialogs.rs`, `adk-core/src/edit.rs` |
-| Chart: column, bar, line, pie, with its data; edit data, change type | done (drawn from the chart part's caches; no embedded workbook, so PowerPoint cannot edit the data itself; no chart styles, axes options or data labels) | `adk-core/src/chart.rs`, `adk-render/src/svg.rs` |
+| Chart: column, bar, line, pie, with its data; edit data, change type | done (drawn from the chart part's caches; each chart written here embeds a small workbook with the same data, linked by `c:externalData`, so PowerPoint's Edit Data opens it in Excel, and Chart Data rewrites both; no chart styles, axes options or data labels) | `adk-core/src/chart.rs`, `adk-render/src/svg.rs` |
 | Icons | done (24 from the icon set, drawn in the first accent as pictures) | `state.rs` |
 | Equation | partial (Unicode linear form in a maths face, six common equations or typed; not Office Math, so not built up as PowerPoint draws it) | `state.rs` |
 | Video and audio | done (embedded with a poster frame; played in the slide show by the system's player on a click, since gpui has no media decoding; no trims, fades or in-slide playback) | `adk-core/src/media.rs` |

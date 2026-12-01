@@ -350,6 +350,9 @@ pub fn write(pres: &Presentation, kind: DeckKind) -> Result<Vec<u8>, Error> {
         if let Some((_, media)) = crate::media::FORMATS.iter().find(|(e, _)| *e == ext) {
             types.ensure_default(&ext, media);
         }
+        if ext == "xlsx" {
+            types.ensure_default(&ext, crate::chart::WORKBOOK_CONTENT_TYPE);
+        }
     }
     types.set_override(&pres.main_part, kind.content_type());
     let type_bytes = match original_types {
