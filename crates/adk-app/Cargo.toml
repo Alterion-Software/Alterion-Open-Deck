@@ -47,3 +47,7 @@ web-sys = { version = "=0.3.104", features = ["console"] }
 # Picture exports are a folder of files; the browser hands them over as one
 # archive rather than a download per slide. The same zip adk-core reads with.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+# A window without a screen, to click and type into the editor in a test.
+gpui = { version = "0.3.0", features = ["test-support"] }

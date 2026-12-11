@@ -736,3 +736,50 @@ pub fn ask_to_quit(state: &Entity<AppState>) -> impl Fn(&mut Window, &mut App) +
     let state = state.clone();
     move |_, cx| state.edit(cx, |s| s.guard(PendingAction::Quit))
 }
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    /// The whole editor in a window with no screen.
+    fn open_editor(cx: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.set_global(alterion_shell::theme::Theme::new(alterion_shell::theme::Palette::Light)));
+        let (workspace, cx) = cx.add_window_view(|window, cx| {
+            crate::named();
+            let state = cx.new(|_| {
+                let mut s = AppState::new();
+                s.backstage = None;
+                s.greetings.clear();
+                s.dialog = None;
+                s
+            });
+            Workspace::new(state, window, cx)
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, _| window.refresh());
+        }
+        cx.run_until_parked();
+        (workspace, cx)
+    }
+
+    #[gpui::test]
+    fn a_double_click_in_the_editor_starts_typing(cx: &mut gpui::TestAppContext) {
+        let (workspace, cx) = open_editor(cx);
+        let canvas = workspace.read_with(cx, |w, _| w.canvas.clone());
+        let (id, at) = canvas.read_with(cx, |c, _| c.middle_of_first_shape()).expect("the slide was never drawn");
+        for count in [1, 2] {
+            cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count, first_mouse: false });
+            cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count });
+            cx.run_until_parked();
+        }
+        let editing = workspace.read_with(cx, |w, cx| w.state().read(cx).editing.as_ref().map(|e| e.shape));
+        assert_eq!(editing, Some(id), "a double click did not start typing");
+        cx.simulate_keystrokes("H i");
+        let text = workspace.read_with(cx, |w, cx| {
+            let s = w.state().read(cx);
+            s.current().and_then(|sl| sl.shape(id)).and_then(adk_core::shape::Shape::text).map(|b| b.plain_text()).unwrap_or_default()
+        });
+        assert_eq!(text, "Hi");
+    }
+}

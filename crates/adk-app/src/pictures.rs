@@ -18,6 +18,15 @@ pub fn slide(pres: &Presentation, index: usize, width: f64, editing: bool) -> Op
     slide_without(pres, index, width, editing, Vec::new())
 }
 
+/// The editor's slide while a shape with no text yet is typed in: drawn
+/// without that shape's prompt, so the caret is not lost in "Click to add
+/// title".
+pub fn slide_typing(pres: &Presentation, index: usize, width: f64, typing_in: Option<u32>) -> Option<(Arc<RenderImage>, Vec<Placed>)> {
+    let opts = Options { width: Some(width.max(8.0)), editing: true, hide_text_of: typing_in, ..Options::default() };
+    let (svg, placed) = adk_render::svg::slide(pres, index, &opts)?;
+    Some((image_of(&svg)?, placed))
+}
+
 /// A slide drawn without some of its shapes (the animated ones, which the
 /// show draws on their own).
 pub fn slide_without(pres: &Presentation, index: usize, width: f64, editing: bool, hide: Vec<u32>) -> Option<(Arc<RenderImage>, Vec<Placed>)> {

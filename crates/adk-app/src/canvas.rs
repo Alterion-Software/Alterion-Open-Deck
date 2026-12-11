@@ -59,7 +59,7 @@ enum Drag {
 
 /// The slide as last drawn.
 struct Rendered {
-    key: (u64, usize, u32, u64),
+    key: (u64, usize, u32, u64, Option<u32>),
     image: Arc<RenderImage>,
     placed: Vec<Placed>,
 }
@@ -137,6 +137,15 @@ impl Canvas {
     }
 
     /// The shapes as drawn, topmost last.
+    /// The first shape on the slide and the window position of its middle.
+    #[cfg(test)]
+    pub(crate) fn middle_of_first_shape(&self) -> Option<(u32, gpui::Point<Pixels>)> {
+        let p = self.placed().first()?;
+        let (x, y) = (p.xfrm.off.x.0 as f64 + p.xfrm.ext.cx.0 as f64 / 2.0, p.xfrm.off.y.0 as f64 + p.xfrm.ext.cy.0 as f64 / 2.0);
+        let (l, t) = self.frame.to_view(x, y);
+        Some((p.id, gpui::point(px(l + self.frame.view.0), px(t + self.frame.view.1))))
+    }
+
     fn placed(&self) -> &[Placed] {
         self.rendered.as_ref().map_or(&[], |r| r.placed.as_slice())
     }
@@ -295,11 +304,15 @@ impl Canvas {
 
         match self.shape_at(x, y) {
             Some(id) => {
-                let (already, has_text) = {
+                let (already, has_text, empty_placeholder) = {
                     let s = state.read(cx);
+                    let shape = s.current().and_then(|sl| sl.shape(id));
                     (
                         s.selected == vec![id],
-                        s.current().and_then(|sl| sl.shape(id)).is_some_and(|sh| matches!(sh, Shape::Sp(_))),
+                        shape.is_some_and(|sh| matches!(sh, Shape::Sp(_))),
+                        shape.is_some_and(|sh| {
+                            matches!(sh, Shape::Sp(_)) && sh.placeholder().is_some() && sh.text().is_none_or(adk_core::text::TextBody::is_blank)
+                        }),
                     )
                 };
                 // A double click in a table types in the cell clicked.
@@ -312,11 +325,27 @@ impl Canvas {
                     }
                 }
                 // A second click on a selected shape, or a double click,
-                // starts typing where it landed.
-                if has_text && !add && (event.click_count >= 2 || (already && self.in_text(id, x, y, cx))) {
+                // starts typing where it landed; a double click also takes
+                // the word under it. An empty placeholder ("Click to add
+                // title") takes the caret on the first click, as PowerPoint's do.
+                if has_text && !add && (event.click_count >= 2 || empty_placeholder || (already && self.in_text(id, x, y, cx))) {
                     let at = self.text_hit(id, x, y, cx);
-                    state.edit(cx, |s| s.start_typing(id, at));
+                    let word = event.click_count == 2;
+                    state.edit(cx, |s| {
+                        s.start_typing(id, at);
+                        if word
+                            && let Some(at) = at
+                            && let Some(body) = s.current().and_then(|sl| sl.shape(id)).and_then(Shape::text)
+                        {
+                            let (a, b) = adk_core::typing::word_at(body, at);
+                            if a < b {
+                                s.move_caret(a, false);
+                                s.move_caret(b, true);
+                            }
+                        }
+                    });
                     self.drag = Drag::Text;
+                    cx.notify();
                     return;
                 }
                 let selected_now = state.edit(cx, |s| {
@@ -472,7 +501,7 @@ impl Canvas {
             self.smart.clear();
             cx.notify();
         }
-        if matches!(self.drag, Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. }) {
+        if matches!(self.drag, Drag::Move { .. } | Drag::Resize { .. } | Drag::Rotate { .. } | Drag::Text) {
             self.drag = Drag::None;
         }
         if self.state().read(cx).painter.is_some() && self.state().read(cx).editing.as_ref().is_some_and(|e| e.has_selection()) {
@@ -533,6 +562,10 @@ impl Canvas {
     }
 
     fn in_text(&self, id: u32, x: f64, y: f64, cx: &gpui::App) -> bool {
+        // An empty shape's text is wherever it will go: anywhere in it.
+        if self.state().read(cx).current().and_then(|sl| sl.shape(id)).is_some_and(|sh| sh.text().is_none_or(adk_core::text::TextBody::is_blank)) {
+            return true;
+        }
         let Some((laid, x0, y0)) = self.laid(id, cx) else { return false };
         let top = y0 + laid.offset;
         y >= top && y <= top + laid.height.max(1.0) && x >= x0
@@ -935,7 +968,7 @@ impl Render for Canvas {
         let (key, sw_emu, sh_emu, zoom, selected, editing) = {
             let s = self.state().read(cx);
             (
-                (s.generation, s.slide, 0u32, crate::pictures::design_key(&s.pres)),
+                (s.generation, s.slide, 0u32, crate::pictures::design_key(&s.pres), s.blank_typing()),
                 s.pres.slide_size.cx.0.max(1) as f64,
                 s.pres.slide_size.cy.0.max(1) as f64,
                 s.zoom,
@@ -963,11 +996,11 @@ impl Render for Canvas {
 
         // The slide, drawn again only when it or its size changed.
         let device = (f64::from(pw) * f64::from(window.scale_factor())).round() as u32;
-        let key = (key.0, key.1, device, key.3);
+        let key = (key.0, key.1, device, key.3, key.4);
         if self.rendered.as_ref().is_none_or(|r| r.key != key) && device > 0 {
             let drawn = {
                 let s = self.state().read(cx);
-                crate::pictures::slide(&s.pres, s.slide, f64::from(device), true)
+                crate::pictures::slide_typing(&s.pres, s.slide, f64::from(device), s.blank_typing())
             };
             if let Some((image, placed)) = drawn
                 && let Some(old) = self.rendered.replace(Rendered { key, image, placed })
@@ -1519,5 +1552,153 @@ mod tests {
         let (x, top, h, _) = caret_at(&laid, 0, 5).unwrap();
         assert_eq!(hit(&laid, x, top + h / 2.0), (0, 5));
         assert!(x_in_line(&laid.lines[0], 0) < x);
+    }
+
+    /// The editor in a window with no screen, its deck's first slide showing.
+    #[cfg(not(target_family = "wasm"))]
+    fn open_canvas(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Canvas>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.set_global(alterion_shell::theme::Theme::new(alterion_shell::theme::Palette::Light)));
+        let (canvas, cx) = cx.add_window_view(|window, cx| {
+            crate::named();
+            let state = cx.new(|_| {
+                let mut s = AppState::new();
+                s.backstage = None;
+                s.greetings.clear();
+                s
+            });
+            let shared = Shared { state, canvas_focus: cx.focus_handle(), notes: cx.new(|cx| TextInput::multi_line("", cx)) };
+            Canvas::new(&shared, window, cx)
+        });
+        // The first frame measures the view; the second draws the slide in it.
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        (canvas, cx)
+    }
+
+    /// The window position of the middle of shape `index` on the slide.
+    #[cfg(not(target_family = "wasm"))]
+    fn middle_of(canvas: &gpui::Entity<Canvas>, index: usize, cx: &mut gpui::VisualTestContext) -> (u32, gpui::Point<Pixels>) {
+        canvas.read_with(cx, |c, _| {
+            let p = &c.placed()[index];
+            let (x, y) = (p.xfrm.off.x.0 as f64 + p.xfrm.ext.cx.0 as f64 / 2.0, p.xfrm.off.y.0 as f64 + p.xfrm.ext.cy.0 as f64 / 2.0);
+            let (l, t) = c.frame.to_view(x, y);
+            (p.id, gpui::point(px(l + c.frame.view.0), px(t + c.frame.view.1)))
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn click(cx: &mut gpui::VisualTestContext, at: gpui::Point<Pixels>, count: usize) {
+        cx.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: count });
+        cx.run_until_parked();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn typed_in(canvas: &gpui::Entity<Canvas>, id: u32, cx: &mut gpui::VisualTestContext) -> String {
+        canvas.read_with(cx, |c, cx| {
+            let s = c.state().read(cx);
+            s.current().and_then(|sl| sl.shape(id)).and_then(Shape::text).map(|b| b.plain_text()).unwrap_or_default()
+        })
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn a_double_click_in_a_text_box_starts_typing_and_keys_land_in_it(cx: &mut gpui::TestAppContext) {
+        let (canvas, cx) = open_canvas(cx);
+        assert!(!canvas.read_with(cx, |c, _| c.placed().is_empty()), "the slide was never drawn");
+        let (id, at) = middle_of(&canvas, 0, cx);
+        click(cx, at, 1);
+        click(cx, at, 2);
+        let editing = canvas.read_with(cx, |c, cx| c.state().read(cx).editing.as_ref().map(|e| e.shape));
+        assert_eq!(editing, Some(id), "a double click did not start typing");
+        cx.simulate_keystrokes("H i");
+        assert_eq!(typed_in(&canvas, id, cx), "Hi");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn a_second_click_on_a_selected_text_box_starts_typing(cx: &mut gpui::TestAppContext) {
+        let (canvas, cx) = open_canvas(cx);
+        let (id, at) = middle_of(&canvas, 0, cx);
+        click(cx, at, 1);
+        // Slower than a double click: two single clicks.
+        click(cx, at, 1);
+        let editing = canvas.read_with(cx, |c, cx| c.state().read(cx).editing.as_ref().map(|e| e.shape));
+        assert_eq!(editing, Some(id));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn typing_with_a_text_box_selected_types_in_it(cx: &mut gpui::TestAppContext) {
+        let (canvas, cx) = open_canvas(cx);
+        let (id, at) = middle_of(&canvas, 0, cx);
+        click(cx, at, 1);
+        cx.simulate_keystrokes("o k");
+        assert_eq!(typed_in(&canvas, id, cx), "ok");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn an_input_method_types_into_an_empty_text_box(cx: &mut gpui::TestAppContext) {
+        // With an input method running (fcitx5, IBus), letters reach the
+        // view as committed text through the input handler, not as keys.
+        let (canvas, cx) = open_canvas(cx);
+        let (id, at) = middle_of(&canvas, 0, cx);
+        click(cx, at, 1);
+        click(cx, at, 2);
+        canvas.update_in(cx, |c, window, cx| gpui::EntityInputHandler::replace_text_in_range(c, None, "Hi", window, cx));
+        assert_eq!(typed_in(&canvas, id, cx), "Hi");
+    }
+
+    #[test]
+    fn an_empty_placeholder_still_has_a_caret() {
+        let pres = adk_core::templates::blank(&adk_core::theme::BUILT_IN[0]);
+        let id = pres.slides[0].tree[0].id().unwrap();
+        let (laid, _, _) = adk_render::svg::shape_text(&pres, 0, id).unwrap();
+        assert!(caret_at(&laid, 0, 0).is_some(), "no caret: {} lines, height {}", laid.lines.len(), laid.height);
+    }
+
+    /// The slide with "Hello world" typed in its first shape.
+    #[cfg(not(target_family = "wasm"))]
+    fn with_words(canvas: &gpui::Entity<Canvas>, cx: &mut gpui::VisualTestContext) {
+        canvas.update(cx, |c, cx| {
+            c.state().edit(cx, |s| {
+                if let Some(t) = s.pres.slide_mut(0).and_then(|sl| sl.tree[0].text_or_new()) {
+                    t.set_plain_text("Hello world");
+                }
+                s.generation += 1;
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn with_words_a_click_selects_a_second_click_types_a_double_click_takes_a_word(cx: &mut gpui::TestAppContext) {
+        let (canvas, cx) = open_canvas(cx);
+        with_words(&canvas, cx);
+        let (id, at) = middle_of(&canvas, 0, cx);
+        // The words sit in the middle of the title: aim at the first one.
+        let at = canvas.read_with(cx, |c, cx| {
+            let (laid, x0, y0) = c.laid(id, cx).unwrap();
+            let (x, top, h, _) = caret_at(&laid, 0, 2).unwrap();
+            let (l, t) = c.frame.to_view(x0 + x, y0 + top + h / 2.0);
+            let _ = at;
+            gpui::point(px(l + c.frame.view.0), px(t + c.frame.view.1))
+        });
+        click(cx, at, 1);
+        let read = |cx: &mut gpui::VisualTestContext| canvas.read_with(cx, |c, cx| c.state().read(cx).editing.clone());
+        assert!(read(cx).is_none(), "one click on a shape with text selects it");
+        click(cx, at, 1);
+        assert_eq!(read(cx).map(|e| e.shape), Some(id), "a second click types");
+        canvas.update(cx, |c, cx| c.state().edit(cx, |s| s.commit_typing()));
+        canvas.update(cx, |c, cx| c.state().edit(cx, |s| s.deselect()));
+        click(cx, at, 1);
+        click(cx, at, 2);
+        let e = read(cx).expect("a double click types");
+        assert_eq!(e.range(), (0, 5), "a double click takes the word");
     }
 }

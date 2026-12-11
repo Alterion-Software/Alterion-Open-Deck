@@ -2150,6 +2150,13 @@ impl AppState {
         self.editing = Some(TextEdit { shape: id, caret: at, anchor: at, look: None, goal_x: None });
     }
 
+    /// The shape being typed in while it has no text yet: the editor draws
+    /// it without its prompt.
+    pub fn blank_typing(&self) -> Option<u32> {
+        let id = self.editing.as_ref()?.shape;
+        self.current()?.shape(id)?.text().is_none_or(TextBody::is_blank).then_some(id)
+    }
+
     /// Stop typing. An empty text box goes, as in PowerPoint.
     pub fn commit_typing(&mut self) {
         let Some(e) = self.editing.take() else { return };
