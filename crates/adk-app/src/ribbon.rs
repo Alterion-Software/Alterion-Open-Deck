@@ -730,6 +730,7 @@ impl Ribbon {
 
     fn show_tab(&self, k: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hidden = k.host.state.read(cx).current().is_some_and(|s| s.hidden);
+        let presenter_pref = k.host.state.read(cx).prefs.use_presenter_view;
         let cx: &App = cx;
         vec![
             k.group(
@@ -751,10 +752,13 @@ impl Ribbon {
             ),
             k.group(
                 "Monitors",
-                vec![k.big("show-presenter", "notes", "Presenter View", true, act(|s| {
-                    let from = s.slide;
-                    s.start_show_as(from, crate::state::ShowMode::Presenter)
-                }), cx)],
+                vec![
+                    k.big("show-presenter", "notes", "Presenter View", true, act(|s| {
+                        let from = s.slide;
+                        s.start_show_as(from, crate::state::ShowMode::Presenter)
+                    }), cx),
+                    col(vec![k.check("show-use-presenter", "Use Presenter View", presenter_pref, act(|s| s.prefs.use_presenter_view = !s.prefs.use_presenter_view), cx)]),
+                ],
             ),
         ]
     }

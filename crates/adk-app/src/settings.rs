@@ -43,6 +43,9 @@ pub struct Prefs {
     pub end_with_black: bool,
     /// Advanced: the width of an exported picture, pixels.
     pub export_width: u32,
+    /// Slide Show: the presenter gets Presenter View and the audience the
+    /// slide in its own window.
+    pub use_presenter_view: bool,
 }
 
 impl Default for Prefs {
@@ -60,6 +63,7 @@ impl Default for Prefs {
             undo_levels: 100,
             end_with_black: true,
             export_width: 1920,
+            use_presenter_view: true,
         }
     }
 }
@@ -67,7 +71,7 @@ impl Default for Prefs {
 impl Prefs {
     fn to_text(&self) -> String {
         format!(
-            "ruler = {}\ngridlines = {}\nguides = {}\nsnap_to_grid = {}\n\n[proofing]\ncheck_spelling = {}\ndictionary = {}\n\n[save]\nautorecover = {}\nautorecover_minutes = {}\nsave_format = {}\n\n[advanced]\nundo_levels = {}\nend_with_black = {}\nexport_width = {}\n",
+            "ruler = {}\ngridlines = {}\nguides = {}\nsnap_to_grid = {}\n\n[proofing]\ncheck_spelling = {}\ndictionary = {}\n\n[save]\nautorecover = {}\nautorecover_minutes = {}\nsave_format = {}\n\n[advanced]\nundo_levels = {}\nend_with_black = {}\nexport_width = {}\nuse_presenter_view = {}\n",
             self.show_ruler,
             self.show_grid,
             self.show_guides,
@@ -79,7 +83,8 @@ impl Prefs {
             self.save_format,
             self.undo_levels,
             self.end_with_black,
-            self.export_width
+            self.export_width,
+            self.use_presenter_view
         )
     }
 
@@ -101,6 +106,7 @@ impl Prefs {
             undo_levels: number("undo_levels", d.undo_levels, 1, 1000),
             end_with_black: values.flag("end_with_black", d.end_with_black),
             export_width: number("export_width", d.export_width, 320, 7680),
+            use_presenter_view: values.flag("use_presenter_view", d.use_presenter_view),
         }
     }
 }

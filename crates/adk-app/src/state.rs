@@ -338,12 +338,103 @@ pub struct Show {
     pub click_since: web_time::Instant,
     /// Rehearse Timings: how long each slide was shown, by index.
     pub rehearsed: Option<Vec<(usize, u32)>>,
-    /// Pen strokes drawn on the slide, in shares of its width and height.
-    pub ink: Vec<Vec<(f32, f32)>>,
+    /// Pen and highlighter strokes drawn on the slide.
+    pub ink: Vec<Stroke>,
     /// Trigger shapes clicked on this slide, and when.
     pub fired: Vec<(u32, web_time::Instant)>,
-    /// What the pointer does: arrow, pen or laser.
+    /// What the pointer does: arrow, pen, highlighter, laser or eraser.
     pub pointer: Pointer,
+    /// W or comma: a white screen.
+    pub white: bool,
+    /// See All Slides: every slide as a tile, to pick one.
+    pub see_all: bool,
+    /// Zoomed into the slide, about this point in shares of it.
+    pub zoom: Option<(f32, f32)>,
+    /// The zoom tool is armed: the next click on the slide zooms there.
+    pub zoom_pick: bool,
+    /// Ctrl+M: the ink is kept but not drawn.
+    pub ink_hidden: bool,
+    /// The presenter's timer is paused, since then; automatic timings wait.
+    pub paused_at: Option<web_time::Instant>,
+    /// Time spent paused before the current pause.
+    pub paused_for: std::time::Duration,
+    /// Presenter View and the slide show have swapped windows.
+    pub swapped: bool,
+    /// The audience's slide has its own window.
+    pub audience_window: bool,
+    /// The slide shown before this one, for Last Viewed.
+    pub last_viewed: Option<usize>,
+    /// The laser pointer, in shares of the slide, so every window draws it.
+    pub laser: Option<(f32, f32)>,
+}
+
+/// One pen or highlighter stroke, in shares of the slide's width and height.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stroke {
+    pub points: Vec<(f32, f32)>,
+    pub highlighter: bool,
+}
+
+impl Show {
+    /// How long the show has run, leaving out its pauses.
+    pub fn elapsed(&self) -> std::time::Duration {
+        let end = self.paused_at.unwrap_or_else(web_time::Instant::now);
+        end.saturating_duration_since(self.started).saturating_sub(self.paused_for)
+    }
+
+    /// The presenter's Pause and Resume.
+    pub fn toggle_pause(&mut self) {
+        match self.paused_at.take() {
+            Some(at) => {
+                let paused = at.elapsed();
+                self.paused_for += paused;
+                // The slide's own clock waits too, so a timing does not fire
+                // the moment the show resumes.
+                self.since += paused;
+            }
+            None => self.paused_at = Some(web_time::Instant::now()),
+        }
+    }
+
+    /// The presenter's Reset: the timer starts again from nothing.
+    pub fn reset_timer(&mut self) {
+        let now = web_time::Instant::now();
+        self.started = now;
+        self.paused_for = std::time::Duration::ZERO;
+        if self.paused_at.is_some() {
+            self.paused_at = Some(now);
+        }
+    }
+
+    /// Pick a tool; picking the one already in use goes back to the arrow.
+    pub fn set_pointer(&mut self, pointer: Pointer) {
+        self.pointer = if self.pointer == pointer { Pointer::Arrow } else { pointer };
+        self.zoom_pick = false;
+    }
+
+    pub fn toggle_black(&mut self) {
+        self.black = !self.black;
+        self.white = false;
+    }
+
+    pub fn toggle_white(&mut self) {
+        self.white = !self.white;
+        self.black = false;
+    }
+
+    /// The eraser: strokes passing within `reach` (a share of the slide)
+    /// of a point go.
+    pub fn erase_at(&mut self, at: (f32, f32), reach: f32) {
+        self.ink.retain(|stroke| !stroke.points.iter().any(|p| (p.0 - at.0).hypot(p.1 - at.1) <= reach));
+    }
+
+    /// Leave whatever the slide was showing over it: zoom, the grid, a
+    /// black or white screen.
+    fn clear_views(&mut self) {
+        self.zoom = None;
+        self.zoom_pick = false;
+        self.see_all = false;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -351,7 +442,9 @@ pub enum Pointer {
     #[default]
     Arrow,
     Pen,
+    Highlighter,
     Laser,
+    Eraser,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -2806,8 +2899,13 @@ impl AppState {
 
     // ---- slide show -----------------------------------------------------------------
 
+    /// F5 and Shift+F5. With Use Presenter View on, as PowerPoint has it,
+    /// the presenter gets Presenter View and the audience the slide in a
+    /// window of its own. The browser has one window, so there the slide
+    /// show is the slide alone and Presenter View is asked for by name.
     pub fn start_show(&mut self, from: usize) {
-        self.start_show_as(from, ShowMode::Full);
+        let presenter = self.prefs.use_presenter_view && cfg!(not(target_family = "wasm"));
+        self.start_show_as(from, if presenter { ShowMode::Presenter } else { ShowMode::Full });
     }
 
     pub fn start_show_as(&mut self, from: usize, mode: ShowMode) {
@@ -2833,6 +2931,17 @@ impl AppState {
             ink: Vec::new(),
             fired: Vec::new(),
             pointer: Pointer::Arrow,
+            white: false,
+            see_all: false,
+            zoom: None,
+            zoom_pick: false,
+            ink_hidden: false,
+            paused_at: None,
+            paused_for: std::time::Duration::ZERO,
+            swapped: false,
+            audience_window: false,
+            last_viewed: None,
+            laser: None,
         });
     }
 
@@ -2841,10 +2950,12 @@ impl AppState {
         let count = self.pres.slides.len();
         let end_black = self.prefs.end_with_black;
         let Some(show) = self.show.as_mut() else { return };
-        if show.black {
+        if show.black || show.white {
             show.black = false;
+            show.white = false;
             return;
         }
+        show.clear_views();
         if show.ended {
             if forward {
                 self.end_show();
@@ -2890,6 +3001,7 @@ impl AppState {
             }
         }
         show.from = Some(show.slide);
+        show.last_viewed = Some(show.slide);
         show.slide = at as usize;
         show.since = web_time::Instant::now();
         show.click_since = show.since;
@@ -2905,9 +3017,45 @@ impl AppState {
         if let Some(show) = self.show.as_mut()
             && index < self.pres.slides.len()
         {
-            show.from = Some(show.slide);
+            show.clear_views();
+            show.black = false;
+            show.white = false;
+            show.ended = false;
+            if index != show.slide {
+                show.ink.clear();
+                show.fired.clear();
+                show.last_viewed = Some(show.slide);
+                show.from = Some(show.slide);
+            }
             show.slide = index;
+            show.click = 0;
             show.since = web_time::Instant::now();
+            show.click_since = show.since;
+        }
+    }
+
+    /// Last Viewed: back to the slide shown before this one.
+    pub fn show_last_viewed(&mut self) {
+        if let Some(back) = self.show.as_ref().and_then(|s| s.last_viewed) {
+            self.show_go(back);
+        }
+    }
+
+    /// Presenter View on or off while the show runs: off, every window
+    /// shows the slide ("Duplicate Slide Show"); on, the presenter has
+    /// their own window again.
+    pub fn show_presenter_view(&mut self, on: bool) {
+        if let Some(show) = self.show.as_mut() {
+            show.mode = if on { ShowMode::Presenter } else { ShowMode::Full };
+            show.swapped = false;
+            show.audience_window = false;
+        }
+    }
+
+    /// Change the running show, if there is one.
+    pub fn with_show(&mut self, f: impl FnOnce(&mut Show)) {
+        if let Some(show) = self.show.as_mut() {
+            f(show);
         }
     }
 
@@ -2925,7 +3073,7 @@ impl AppState {
 
     /// Rehearse Timings: start the show with a clock on each slide.
     pub fn rehearse(&mut self) {
-        self.start_show(0);
+        self.start_show_as(0, ShowMode::Full);
         if let Some(show) = self.show.as_mut() {
             show.rehearsed = Some(Vec::new());
         }
@@ -3697,6 +3845,88 @@ mod tests {
         assert_eq!(s.current().unwrap().tree.len(), shapes - 1);
         s.redo();
         assert_eq!(s.current().unwrap().tree.len(), shapes);
+    }
+
+    /// A running show of three slides.
+    fn showing(mode: ShowMode) -> AppState {
+        let mut s = fresh();
+        s.new_slide(None);
+        s.new_slide(None);
+        s.start_show_as(0, mode);
+        s
+    }
+
+    #[test]
+    fn f5_opens_presenter_view_unless_it_is_switched_off() {
+        let mut s = fresh();
+        s.start_show(0);
+        assert_eq!(s.show.as_ref().unwrap().mode, ShowMode::Presenter);
+        s.end_show();
+        s.prefs.use_presenter_view = false;
+        s.start_show(0);
+        assert_eq!(s.show.as_ref().unwrap().mode, ShowMode::Full);
+    }
+
+    #[test]
+    fn the_presenters_timer_leaves_out_its_pauses_and_resets() {
+        let mut s = showing(ShowMode::Presenter);
+        let show = s.show.as_mut().unwrap();
+        show.started -= std::time::Duration::from_secs(10);
+        show.toggle_pause();
+        let at_pause = show.elapsed();
+        show.paused_at = Some(show.paused_at.unwrap() - std::time::Duration::from_secs(30));
+        show.toggle_pause();
+        assert!(show.elapsed() < at_pause + std::time::Duration::from_secs(1), "the 30 s paused did not count");
+        show.reset_timer();
+        assert!(show.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn black_and_white_screens_take_turns_and_the_next_click_lifts_them() {
+        let mut s = showing(ShowMode::Full);
+        s.with_show(Show::toggle_black);
+        s.with_show(Show::toggle_white);
+        let show = s.show.as_ref().unwrap();
+        assert!(show.white && !show.black);
+        s.show_step(true);
+        let show = s.show.as_ref().unwrap();
+        assert!(!show.white && show.slide == 0, "the click lifted the screen and stayed");
+    }
+
+    #[test]
+    fn going_to_a_slide_remembers_the_last_one_viewed() {
+        let mut s = showing(ShowMode::Full);
+        s.with_show(|show| {
+            show.see_all = true;
+            show.zoom = Some((0.5, 0.5));
+        });
+        s.show_go(2);
+        let show = s.show.as_ref().unwrap();
+        assert_eq!((show.slide, show.last_viewed, show.see_all, show.zoom), (2, Some(0), false, None));
+        s.show_last_viewed();
+        assert_eq!(s.show.as_ref().unwrap().slide, 0);
+    }
+
+    #[test]
+    fn the_eraser_takes_only_strokes_it_touches() {
+        let mut s = showing(ShowMode::Full);
+        s.with_show(|show| {
+            show.ink.push(Stroke { points: vec![(0.1, 0.1), (0.2, 0.2)], highlighter: false });
+            show.ink.push(Stroke { points: vec![(0.8, 0.8), (0.9, 0.9)], highlighter: true });
+            show.erase_at((0.2, 0.21), 0.02);
+        });
+        let ink = &s.show.as_ref().unwrap().ink;
+        assert_eq!(ink.len(), 1);
+        assert!(ink[0].highlighter);
+    }
+
+    #[test]
+    fn duplicate_slide_show_hides_presenter_view() {
+        let mut s = showing(ShowMode::Presenter);
+        s.with_show(|show| show.swapped = true);
+        s.show_presenter_view(false);
+        let show = s.show.as_ref().unwrap();
+        assert_eq!((show.mode, show.swapped), (ShowMode::Full, false));
     }
 
     #[test]
