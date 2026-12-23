@@ -14,7 +14,8 @@
 [![Rust](https://img.shields.io/badge/Rust-2024-orange?style=flat&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![GPUI](https://img.shields.io/badge/UI-GPUI-blueviolet?style=flat)](https://www.gpui.rs/)
 [![CI](https://github.com/Alterion-Software/Alterion-Open-Deck/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Alterion-Software/Alterion-Open-Deck/actions/workflows/ci.yml)
-[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Web-lightgrey)](#packaging)
+[![Release](https://img.shields.io/github/v/release/Alterion-Software/Alterion-Open-Deck?include_prereleases&sort=semver&label=release)](https://github.com/Alterion-Software/Alterion-Open-Deck/releases/latest)
+[![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Web-lightgrey)](#download)
 [![Status](https://img.shields.io/badge/status-0.1.0--alpha-cyan)](#not-implemented)
 
 _A free presentation editor. PowerPoint's ribbon and PowerPoint's own files, with a slide show and a presenter view behind them._
@@ -139,6 +140,24 @@ python web/serve.py         # serve web/dist
 A host page embeds it in an iframe and talks to it over `postMessage`.
 `web/adk-host.js` is the bridge and `web/host-example.html` shows it in use.
 
+## Download
+
+Every release on the [releases page](https://github.com/Alterion-Software/Alterion-Open-Deck/releases/latest)
+carries a build for each platform, with a `SHA256SUMS` file to check them
+against:
+
+| Platform | File |
+| --- | --- |
+| Linux, any distribution | `alterion-open-deck-<version>-x86_64-linux.tar.gz`, or the `.AppImage` |
+| Debian, Ubuntu | `alterion-open-deck-<version>-x86_64-linux.deb` |
+| Fedora, openSUSE | `alterion-open-deck-<version>-x86_64-linux.rpm` |
+| Older Linux (glibc 2.35, Ubuntu 22.04) | the same files, named `...-x86_64-linux-compat.*` |
+| Windows x64 | `AlterionOpenDeck-<version>-setup.exe` |
+| macOS, Apple silicon and Intel | `AlterionOpenDeck-<version>.dmg` |
+
+The macOS disk image is not notarised yet, so the first launch needs a right
+click on the app and Open, once.
+
 ## Building
 
 Open Deck builds against one sibling repository, checked out next to it:
@@ -193,8 +212,8 @@ Honest list, kept current. Feature by feature status is in
 [docs/FEATURES.md](docs/FEATURES.md), and the long inventory in
 [docs/POWERPOINT-PARITY.md](docs/POWERPOINT-PARITY.md).
 
-**No release yet.** 0.1.0-alpha has not been tagged, so `install.sh` without
-`--build` has nothing to download.
+**Release files are not signed yet.** The checksums are published, but there
+is no signature beside them, and the macOS disk image is not notarised.
 
 **SmartArt** is inserted as editable shapes in the theme's colours. There is no
 SmartArt part, no layouts and no text pane, and SmartArt in a file draws as a

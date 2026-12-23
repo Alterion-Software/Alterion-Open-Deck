@@ -4,7 +4,7 @@ Notable changes, newest first. Dates are the day the version was tagged.
 
 ## 0.1.0-alpha
 
-Unreleased. The first Alterion Open Deck. Nothing was released before it, so
+2026-12-23. The first Alterion Open Deck. Nothing was released before it, so
 this section says what exists rather than what changed.
 
 **A presentation editor that works in PowerPoint's files.** Decks open and
