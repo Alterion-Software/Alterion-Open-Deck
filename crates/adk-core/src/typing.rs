@@ -210,8 +210,7 @@ pub fn restyle(body: &mut TextBody, from: usize, to: usize, change: &impl Fn(&mu
     }
     let (p1, o1) = locate(body, from);
     let (p2, o2) = locate(body, to);
-    for pi in p1..=p2 {
-        let p = &mut body.paragraphs[pi];
+    for (pi, p) in body.paragraphs.iter_mut().enumerate().take(p2 + 1).skip(p1) {
         let n = para_len(p);
         let start = if pi == p1 { o1 } else { 0 };
         let end = if pi == p2 { o2 } else { n };
@@ -253,8 +252,7 @@ pub fn change_case(body: &mut TextBody, from: usize, to: usize, case: Case) {
     }
     let (p1, o1) = locate(body, from);
     let (p2, o2) = locate(body, to);
-    for pi in p1..=p2 {
-        let p = &mut body.paragraphs[pi];
+    for (pi, p) in body.paragraphs.iter_mut().enumerate().take(p2 + 1).skip(p1) {
         let n = para_len(p);
         let start = if pi == p1 { o1 } else { 0 };
         let end = if pi == p2 { o2 } else { n };
