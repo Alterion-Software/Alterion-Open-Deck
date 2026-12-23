@@ -67,7 +67,7 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 |---|---|---|
 | Select, add to selection, marquee select, Tab through shapes | done | `canvas.rs` |
 | Move (drag, arrow keys, Shift keeps it straight), resize (eight handles, Shift or a picture corner keeps proportion), rotate (handle, Shift snaps to 15 degrees) | done | `canvas.rs` |
-| Type in place: caret, selection by mouse and Shift+keys, word and line movement, Enter, Shift+Enter, Tab list levels, double and triple click | done | `canvas.rs`, `adk-core/src/typing.rs` |
+| Type in place: caret, selection by mouse and Shift+keys, word and line movement, Enter, Shift+Enter, Tab list levels, double and triple click | done (one click in an empty placeholder takes the caret and hides its prompt; a double click starts typing and takes the word; a second click on a selected shape types; a letter typed with a shape selected types in it) | `canvas.rs`, `adk-core/src/typing.rs` |
 | Text box grows with its text | done | `state.rs` |
 | Input method (IME) composition | done (the slide canvas is the platform's input handler while typing: composition shows in the text and commits in place; the candidate window sits under the shape, not at the caret; not yet tried with a real IME on each platform) | `adk-app/src/canvas.rs` |
 | Spell check as you type | done (red underline from the machine's word lists; see Review) | `adk-app/src/canvas.rs`, `adk-core/src/spelling.rs` |
@@ -124,12 +124,14 @@ Alterion shell) and `adk-launcher` were written. App owners below are under
 | Feature | Status | Owner |
 |---|---|---|
 | From beginning (F5), from current slide (Shift+F5) | done | `slideshow.rs` |
-| Keyboard navigation, number then Enter, black screen, end show, click and right click | done | `slideshow.rs` |
+| Keyboard navigation, number then Enter, black and white screen, end show, click, wheel | done (PowerPoint's keys: N, Space, Right, Down, Page Down, Enter on; P, Left, Up, Page Up, Backspace back; Home, End; B or full stop, W or comma; G every slide; plus and minus zoom; S pause; Escape or minus ends; Ctrl+P, Ctrl+I, Ctrl+L, Ctrl+E, Ctrl+A tools; E erases; Ctrl+M hides ink; Ctrl+T taskbar; Ctrl+S every slide; no Ctrl+H or Ctrl+U, gpui cannot hide the pointer) | `slideshow.rs` |
+| Slide show toolbar and menu | done (bottom left of the audience's slide while the mouse moves, fading after 3 s: back and on chevrons, pens and laser, See All Slides, Zoom, More; a right click opens the show menu: Next, Previous, Last Viewed, See All Slides, Zoom, Presenter View, black and white screen, the pointers, erase ink, pause, End Show) | `slideshow.rs` |
+| See All Slides, Zoom into a slide | done (a grid of every slide to pick from; zoom doubles the slide about the point clicked, a click or minus zooms out) | `slideshow.rs` |
 | Hidden slides skipped | done | `state.rs` |
 | Automatic advance from slide timings | done | `slideshow.rs` |
 | Hide slide | done | `ribbon.rs`, `thumbs.rs` |
-| Presenter view: current and next slide, notes, timer, clock, slide count | done (with a second screen, the audience gets the slide full screen on a display other than the presenter's, in a window that closes with the show; with one screen, everything stays in one window; not tried live on more than one screen yet; no Swap Displays) | `slideshow.rs`, `workspace.rs` |
-| Pen and laser pointer, erase ink | done (Ctrl+P, Ctrl+L, Ctrl+A, E; ink is not kept on the slide) | `slideshow.rs` |
+| Presenter view: current and next slide, notes, timer, clock, slide count | done (PowerPoint's layout in the Alterion theme: Show Taskbar, Display Settings and End Slide Show along the top; the timer with Pause and Restart and the clock over the slide; pens, See All Slides, Zoom, black screen and More under it; round back and on chevrons with "Slide N of M" and a progress bar; the next slide and the notes beside it, with text size buttons; the divider drags. F5 opens it with the audience's slide in a window of its own, full screen on another display or on the same one when there is only one (Use Presenter View on the Slide Show tab turns this off); Escape in either ends both; Swap Presenter View and Slide Show trades the windows' roles and Duplicate Slide Show hides Presenter View. The browser has one window, so there F5 is the slide alone and Presenter View is the page. Subtitles and the camera are not there; not tried live on two screens yet) | `slideshow.rs`, `workspace.rs` |
+| Pen, highlighter, laser pointer, eraser, erase ink | done (Ctrl+P, Ctrl+I, Ctrl+L, Ctrl+E, Ctrl+A, E; ink and the laser show in both windows; ink is not kept on the slide) | `slideshow.rs` |
 | Rehearse timings | done (kept as each slide's advance-after time) | `state.rs` |
 | Record slide show (narration, video) | missing (no audio capture or encoder) | |
 

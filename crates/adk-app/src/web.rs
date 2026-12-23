@@ -423,6 +423,24 @@ pub fn type_for_testing(text: String) -> Result<bool, JsValue> {
     })
 }
 
+/// For the smoke test (web/qa.py): give the deck a second slide with a
+/// title and notes, and start the show in Presenter View, for a picture of it.
+#[wasm_bindgen(js_name = __presenterForTesting)]
+pub fn presenter_for_testing() -> Result<bool, JsValue> {
+    with_state(move |s| {
+        s.greetings.clear();
+        let _ = s.pres.set_notes(0, "Welcome everyone. Introduce the agenda, then hand over to the demo.");
+        s.new_slide(None);
+        if let Some(id) = s.current().and_then(|sl| adk_core::edit::outline_shapes(sl).0) {
+            s.start_typing(id, None);
+            s.type_text("What comes next");
+            s.commit_typing();
+        }
+        s.start_show_as(0, crate::state::ShowMode::Presenter);
+        s.show.is_some()
+    })
+}
+
 /// Start a new presentation in one of the built-in themes (0 to 3), through
 /// the unsaved changes guard, as File > New does.
 #[wasm_bindgen(js_name = newDeck)]

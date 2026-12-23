@@ -118,6 +118,17 @@ def main():
             with open("qa-deck.png", "wb") as f:
                 f.write(base64.b64decode(shot["data"]))
             print("screenshot: qa-deck.png")
+        if not failed:
+            # Presenter View, for its picture: a second slide, then the show.
+            ok = bool(page.eval("adk.__presenterForTesting()"))
+            print(f"{'ok  ' if ok else 'FAIL'} presenter view")
+            failed = not ok
+            time.sleep(2)
+            shot = page.call("Page.captureScreenshot", {"format": "png"})
+            if shot.get("data"):
+                with open("qa-presenter.png", "wb") as f:
+                    f.write(base64.b64decode(shot["data"]))
+                print("screenshot: qa-presenter.png")
     finally:
         if failed:
             print("console:")

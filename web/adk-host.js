@@ -98,6 +98,7 @@ export async function boot(options = {}) {
     __panicForTesting: () => wasm.__panicForTesting(),
     // Tests only: type into the current slide's title.
     __typeForTesting: (text) => wasm.__typeForTesting(String(text)),
+    __presenterForTesting: () => wasm.__presenterForTesting(),
   };
 
   if (options.bridge && options.bridge.origin) {
